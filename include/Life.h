@@ -41,10 +41,11 @@ class Life {
     }
     void startActivity(Activity a,uint32_t now,uint32_t duration,int target){
         anchor=position(now);from=to=anchor;moving=false;previewing=false;
-        bool wasSleeping=clip==Clip::Sleep||clip==Clip::SleepDown||clip==Clip::Loaf;
+        bool wasSleeping=clip==Clip::Sleep||clip==Clip::SleepDown||clip==Clip::Loaf||clip==Clip::Flop;
         current=a;started=now;span=duration;destination=bounded(target);initialized=true;
         if(wasSleeping&&a!=Activity::Sleep&&a!=Activity::Loaf){setClip(Clip::Wake,now);return;}
         if(destination!=anchor){hopToward(now);return;}
+        if(wasSleeping&&a==Activity::Sleep){setClip(Clip::Sleep,now);return;}
         setClip(primary(a),now);
     }
     void nextClip(uint32_t now){
@@ -69,7 +70,7 @@ public:
     int position(uint32_t now)const{return moving?from+(to-from)*int(sample(now).travel)/100:anchor;}
     int moveFrom()const{return moving?from:anchor;}
     int moveTo()const{return moving?to:anchor;}
-    bool facingLeft()const{return moving&&to<from;}
+    bool facingLeft()const{return moving&&to>from;}
     void greet(uint32_t now){startActivity(Activity::Cuddle,now,4500,position(now));}
     void react(Action a,uint32_t now){
         int x=position(now);

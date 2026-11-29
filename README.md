@@ -2,9 +2,13 @@
 
 A standalone cozy rabbit companion for ESP32-C3 Super Mini and SH1106 128×64 OLED, controlled through an iPhone's browser. No native app, PC daemon or mandatory cloud.
 
+## Approved plush rabbit artwork
+
+All 30 animation clips now use the selected reference sheet as their source. Editable 40x40 pose pixels are in assets/rabbit-poses.json. See [art replacement notes](docs/PLUSH_ART.md). No procedural anatomy remains in the generator.
+
 ## Motion Studio
 
-30 timed animation clips with 121 unique sprite frames, a preview selector in Safari, and optimized OLED partial updates. See [animation research and validation](docs/ANIMATION.md).
+30 timed animation clips with 65 distinct frames derived from the approved plush rabbit sheet, a preview selector in Safari, and optimized OLED partial updates. See [animation research and validation](docs/ANIMATION.md).
 
 ## Phase 2 preview — A living companion
 

@@ -6,13 +6,14 @@ int main(){
     Pet p;Life l;l.begin(0,42);assert(l.activity()==Activity::Idle);
     l.react(Action::Pet,100);assert(l.activity()==Activity::Cuddle&&l.animation()==Clip::Happy);l.tick(p,2000,false);assert(l.activity()==Activity::Cuddle);
     l.react(Action::Play,3000);assert(l.activity()==Activity::Play&&l.animation()==Clip::Binky);
-    l.react(Action::Rest,4000);assert(l.animation()==Clip::SleepDown);l.tick(p,5000,false);assert(l.animation()==Clip::Sleep);
+    l.react(Action::Rest,4000);assert(l.animation()==Clip::SleepDown);l.tick(p,5300,false);assert(l.animation()==Clip::Sleep);
     l.react(Action::Feed,5500);assert(l.animation()==Clip::Eat);
     for(unsigned c=0;c<unsigned(Clip::Count);c++){
         const auto& clip=clipData(Clip(c));unsigned sum=0;for(unsigned i=0;i<clip.count;i++){const auto& k=clip.steps[i];sum+=k.ms;assert(k.frame<SPRITE_COUNT&&k.ms>0&&k.lift>=-7&&k.lift<=0&&k.travel<=100);}
-        assert(sum==clip.total);
+        assert(sum==clip.total);bool varies=false;for(unsigned i=1;i<clip.count;i++)if(clip.steps[i].frame!=clip.steps[0].frame)varies=true;assert(varies);
         for(unsigned t=0;t<clip.total;t++){auto k=sampleClip(Clip(c),t);assert(k.frame<SPRITE_COUNT&&k.step<clip.count);}
     }
+    assert(clipData(Clip::Sleep).steps[0].frame!=clipData(Clip::Loaf).steps[0].frame);
     auto& hop=clipData(Clip::Hop);assert(sampleClip(Clip::Hop,0).travel==0);assert(sampleClip(Clip::Hop,hop.total).travel==100);assert(sampleClip(Clip::Hop,400).lift<0);
     unsigned prev=0;for(unsigned t=0;t<hop.total;t++){unsigned next=sampleClip(Clip::Hop,t).travel;assert(next>=prev);prev=next;}
     for(unsigned i=0;i<SPRITE_COUNT;i++){assert(std::strlen(SPRITES[i])==SPRITE_BYTES);for(unsigned j=0;j<SPRITE_SIDE*SPRITE_SIDE;j++)assert(spritePixel(SPRITES[i],j)<=4);}

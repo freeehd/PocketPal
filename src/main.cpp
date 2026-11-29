@@ -174,11 +174,11 @@ void drawSprite(uint8_t frame,int x,int y,bool flip){
         while(col<SPRITE_SIDE){
             uint8_t c=spritePixel(pixels,row*SPRITE_SIDE+(flip?SPRITE_SIDE-1-col:col));
             if(!c){++col;continue;}
-            uint8_t on=(c==2||c==4)?1:0;
+            uint8_t on=spriteLit(pixels,flip?SPRITE_SIDE-1-col:col,row)?1:0;
             int start=col++;
             while(col<SPRITE_SIDE){
                 uint8_t n=spritePixel(pixels,row*SPRITE_SIDE+(flip?SPRITE_SIDE-1-col:col));
-                if(!n||((n==2||n==4)?1:0)!=on)break;
+                if(!n||uint8_t(spriteLit(pixels,flip?SPRITE_SIDE-1-col:col,row))!=on)break;
                 ++col;
             }
             display.setDrawColor(on);display.drawHLine(x+start,y+row,col-start);
