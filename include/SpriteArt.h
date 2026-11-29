@@ -140,5 +140,5 @@ static const char ANIMATION_JSON[] = R"JSON([{"name":"Breathing","steps":[[0,160
 inline const AnimClip& clipData(Clip c){return CLIPS[uint8_t(c)<uint8_t(Clip::Count)?uint8_t(c):0];}
 inline uint8_t spritePixel(const char* p,unsigned i){uint8_t v=uint8_t(p[i/2]-'A');return i%2?v%5:v/5;}
 // A lit silhouette contour keeps the plush shape readable against the unlit OLED.
-inline bool spriteLit(const char* p,int x,int y){uint8_t c=spritePixel(p,y*40+x);if(c==2||c==4)return true;if(c!=1)return false;return x==0||x==39||y==0||y==39||!spritePixel(p,y*40+x-1)||!spritePixel(p,y*40+x+1)||!spritePixel(p,(y-1)*40+x)||!spritePixel(p,(y+1)*40+x);}
+inline bool spriteLit(const char* p,int x,int y){uint8_t c=spritePixel(p,y*40+x);if(c==2||c==4)return true;if(c!=1)return false;for(int dy=-2;dy<=2;dy++){int w=2-(dy<0?-dy:dy);for(int dx=-w;dx<=w;dx++){int xx=x+dx,yy=y+dy;if(xx<0||xx>=40||yy<0||yy>=40||!spritePixel(p,yy*40+xx))return true;}}return false;}
 }

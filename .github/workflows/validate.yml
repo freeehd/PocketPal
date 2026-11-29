@@ -19,6 +19,10 @@ jobs:
             /tmp/pocketpal-test
           done
         shell: bash
+      - name: Verify sprite atlas regeneration
+        run: |
+          node tools/generate-animation.mjs
+          git diff --exit-code -- include/SpriteArt.h
       - name: Validate embedded browser script
         run: |
           python3 -c 'from pathlib import Path; import re; Path("/tmp/portal.js").write_text(re.search(r"<script>(.*?)</script>",Path("include/Portal.h").read_text(),re.S).group(1))'

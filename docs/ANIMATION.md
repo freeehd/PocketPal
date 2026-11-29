@@ -6,8 +6,12 @@
 - Animation fundamentals: https://learn.microsoft.com/en-us/windows/win32/lwef/animation-principles and https://www.gameanim.com/2019/05/15/the-12-principles-of-animation-in-video-games/ — timing, anticipation, squash/stretch, arcs, secondary action and follow-through.
 - Pixel-specific timing: https://pixeli.pepply.space/knowledge/rules/40-timing-and-spacing — discrete spacing and intentional holds.
 
+## Artwork revision
+
+The original procedural anatomy described below has been superseded by the approved plush sprite sheet: see [PLUSH_ART.md](PLUSH_ART.md). The animation timing, compositor, and performance architecture remain in use.
+
 ## Implementation
-Retain validated U8g2, Wi-Fi, QR, FSR, save codec and authentication. A 40x40 native pixel rig with independent ears, head, paws and body generates original frames. Art is source-controlled and deterministic: node tools/generate-animation.mjs. 121 unique palette frames, 30 timed clips, 195 frame entries (including deliberate holds). Two palette pixels per ASCII byte, 800 bytes/frame, deduplicated in flash. Browser and OLED decode the same art, timing metadata, movement progress and flip. No third party image loading. The preview control plays any clip on-device without changing pet stats. This is procedural hand-authored key poses, not a hand-painted frame-by-frame production sprite sheet.
+Retain validated U8g2, Wi-Fi, QR, FSR, save codec and authentication. A 40x40 native pixel rig with independent ears, head, paws and body generates original frames. Art is source-controlled and deterministic: node tools/generate-animation.mjs. 65 unique palette frames, 30 timed clips, 176 frame entries (including deliberate holds). Two palette pixels per ASCII byte, 800 bytes/frame, deduplicated in flash. Browser and OLED decode the same art, timing metadata, movement progress and flip. No third party image loading. The preview control plays any clip on-device without changing pet stats. This is procedural hand-authored key poses, not a hand-painted frame-by-frame production sprite sheet.
 
 Hop has anticipation, toe-off, ballistic-style arc, impact compression, ear lag and recovery. Ground translation happens across airborne keys; multiple bounded hops reach room targets. Wake/settle clips bridge sleep. Ambient clips include breathing, ear twitch, sniff, blink, looking around, stretching, yawning, loafing, surprise, shyness, sneezing, ear shakes, digging, dancing, listening, tail wiggles, peekaboo and cozy flops. Direct care interrupts immediately. Personality and needs continue choosing activities. Clip durations are independent of render rate, rollover-safe. A preview auto-returns to normal scheduling after ~6 seconds plus the current clip.
 
