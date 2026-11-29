@@ -22,6 +22,7 @@ Pet pet;
 String admin, ssid, wifiPass, apName;
 bool setupMode=false, apReady=false, dirty=false, restarting=false, prefsOK=false, acted=false;
 uint32_t disconnectedAt=0; bool disconnected=false;
+uint32_t lastDiagnostic=0;
 uint32_t lastFrame=0,lastMinute=0,lastSave=0,lastAction=0,restartAt=0,lastRetry=0;
 uint32_t reactionAt=0; Action reaction=Action::Pet; bool reacting=false;
 struct Save { uint32_t magic=0x50504C31; Pet data; };
@@ -96,7 +97,8 @@ void setup(){
     routes();lastMinute=lastSave=lastFrame=lastRetry=millis();render();
 }
 void loop(){
-    server.handleClient();uint32_t now=millis();if(restarting&&uint32_t(now-restartAt)>1000)ESP.restart();
+    server.handleClient();uint32_t now=millis();
+    if(uint32_t(now-lastDiagnostic)>=5000){lastDiagnostic=now;Serial.printf("[status] uptime=%lus heap=%lu mode=%d STA=%d AP=%s clients=%u IP=%s\n",(unsigned long)(now/1000),(unsigned long)ESP.getFreeHeap(),int(WiFi.getMode()),int(WiFi.status()),apReady?"ready":"off",unsigned(WiFi.softAPgetStationNum()),(setupMode?WiFi.softAPIP():WiFi.localIP()).toString().c_str());}if(restarting&&uint32_t(now-restartAt)>1000)ESP.restart();
     if(uint32_t(now-lastMinute)>=60000){lastMinute+=60000;pet.minute();dirty=true;}
     if(dirty&&uint32_t(now-lastSave)>=60000){lastSave=now;savePet();}
     if(setupMode){
