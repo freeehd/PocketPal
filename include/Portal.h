@@ -22,7 +22,7 @@ header{display:flex;align-items:center;justify-content:space-between;gap:12px;ma
 <script>
 const $=id=>document.getElementById(id),ctx=$('room').getContext('2d'),palette=['','#4b3028','#fff3df','#ec9299','#eac8af'];
 const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches,statNames={happiness:'Happiness',energy:'Energy',fullness:'Fullness',bond:'Friendship'},bars={},sprites=new Map(),loading=new Set();
-let state=null,busy=false,online=false,poseAt=0,manifest=null,lastImage=null;const clipCache=new Map(),clipLoading=new Set();
+let state=null,busy=false,online=false,poseAt=0,manifest=null,lastImage=null,manifestPending=null;const clipCache=new Map(),clipLoading=new Set();
 for(const [key,name] of Object.entries(statNames)){const el=document.createElement('div');el.className='stat';el.innerHTML='<span></span><span></span><div class="track" role="presentation"><div class="fill"></div></div>';el.children[0].textContent=name;$('stats').append(el);bars[key]=el}
 function rect(x,y,w,h,c){ctx.fillStyle=c;ctx.fillRect(x,y,w,h)}
 function drawRoom(night){
@@ -35,15 +35,16 @@ function drawRoom(night){
 }
 async function loadManifest(){
     if(manifest)return;
-    const r=await fetch('/api/animation',{cache:'no-store'});if(!r.ok)throw Error('Animation data unavailable');
+    if(manifestPending)return manifestPending;
+    manifestPending=(async()=>{const r=await fetch('/api/animation',{cache:'no-store'});if(!r.ok)throw Error('Animation data unavailable');
     manifest=await r.json();const sel=$('clipSelect');sel.replaceChildren();
-    manifest.forEach((c,i)=>{const o=document.createElement('option');o.value=i;o.textContent=c.name;sel.append(o)});
+    manifest.forEach((c,i)=>{const o=document.createElement('option');o.value=i;o.textContent=c.name;sel.append(o)});})();try{await manifestPending}finally{manifestPending=null}
 }
 async function loadClip(id){
     if(!manifest||!manifest[id]||clipCache.has(id)||clipLoading.has(id))return;
-    clipLoading.add(id);
-    try{const r=await fetch('/api/clip?id='+id,{cache:'no-store'});if(!r.ok)throw Error();const data=await r.text(),count=manifest[id].steps.length;if(data.length!==count*800||!/^[A-Y]+$/.test(data))throw Error();clipCache.set(id,Array.from({length:count},(_,i)=>data.slice(i*800,(i+1)*800)))}
-    catch(e){}finally{clipLoading.delete(id)}
+    clipLoading.add(id);const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),5000);
+    try{const r=await fetch('/api/clip?id='+id,{cache:'no-store',signal:controller.signal});if(!r.ok)throw Error();const data=await r.text(),count=manifest[id].steps.length;if(data.length!==count*800||!/^[A-Y]+$/.test(data))throw Error();clipCache.set(id,Array.from({length:count},(_,i)=>data.slice(i*800,(i+1)*800)))}
+    catch(e){}finally{clearTimeout(timer);clipLoading.delete(id)}
 }
 function sampleClip(c,ms){let t=Math.min(Math.max(0,ms),c.total-1);for(let i=0;i<c.steps.length;i++){const k=c.steps[i];if(t<k[1]){const next=c.steps[i+1],travel=k[3]+(next?Math.trunc((next[3]-k[3])*t/k[1]):0);return {i,lift:k[2],travel}}t-=k[1]}return {i:c.steps.length-1,lift:0,travel:100}}
 function draw(){
@@ -92,5 +93,7 @@ $('profile').addEventListener('submit',e=>{e.preventDefault();mutate('/api/profi
 $('wifi').addEventListener('submit',async e=>{e.preventDefault();if(busy)return;busy=true;const b=e.target.querySelector('button');b.disabled=true;try{await api('/api/wifi',{ssid:$('ssid').value,password:$('password').value});$('password').value='';$('notice').textContent='Reconnecting. Join your home network and open the OLED address.';offline()}catch(e){$('notice').textContent='Could not save Wi-Fi.';b.disabled=false}finally{busy=false}});
 $('preview').addEventListener('click',()=>mutate('/api/preview',{id:$('clipSelect').value},'Preview playing on the OLED.'));
 let lastDraw=0;function animate(t){if(t-lastDraw>=(reduced?500:40)){lastDraw=t;draw()}requestAnimationFrame(animate)}
-draw();refresh();setInterval(refresh,850);requestAnimationFrame(animate);
+draw();refresh();setInterval(()=>{if(!document.hidden)refresh()},400);requestAnimationFrame(animate);
+// Fetch the current clip first; then warm one uncached clip per interval, never fan out.
+setInterval(()=>{if(document.hidden||busy||!online||!manifest||clipLoading.size)return;const next=manifest.findIndex((_,i)=>!clipCache.has(i));if(next>=0)loadClip(next)},900);
 </script></body></html>)HTML";

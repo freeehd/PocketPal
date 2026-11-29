@@ -4,7 +4,7 @@ A standalone cozy rabbit companion for ESP32-C3 Super Mini and SH1106 128×64 OL
 
 ## Motion Studio
 
-20 timed animation clips with 81 unique sprite frames, a preview selector in Safari, and optimized OLED partial updates. See [animation research and validation](docs/ANIMATION.md).
+30 timed animation clips with 121 unique sprite frames, a preview selector in Safari, and optimized OLED partial updates. See [animation research and validation](docs/ANIMATION.md).
 
 ## Phase 2 preview — A living companion
 

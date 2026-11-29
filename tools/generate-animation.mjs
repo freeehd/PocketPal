@@ -21,7 +21,17 @@ const clipSpecs=[
 ["Wave","Waving",[[120,{}],[100,{wave:1,eye:"happy"}],[100,{wave:2,eye:"happy"}],[100,{wave:3,eye:"happy"}],[100,{wave:2,eye:"happy"}],[100,{wave:3,eye:"happy"}],[150,{wave:1,eye:"happy"}],[250,{}]]],
 ["Binky","Playful binky",[[140,{}],[100,{squash:2,eye:"happy",earL:2}],[65,{stretch:2,paw:2,eye:"happy",feet:1},-2],[65,{tilt:2,eye:"happy",paw:2,earL:3,feet:2},-5],[75,{tilt:-2,eye:"happy",paw:2,earR:3,feet:2},-7],[70,{stretch:1,eye:"happy",earR:2,feet:1},-4],[90,{squash:2,eye:"happy",earL:3},0],[140,{squash:1,eye:"happy",earR:2}],[260,{}]]],
 ["Loaf","Loafing",[[900,{lay:1,eye:"half"}],[400,{lay:1,eye:"half",breath:1}],[400,{lay:1,eye:"closed",breath:2}],[450,{lay:1,eye:"half",breath:1}]]],
-["Look","Looking around",[[240,{side:1}],[180,{side:1,earR:2,nose:1}],[180,{}],[240,{side:-1}],[180,{side:-1,earL:2,nose:1}],[180,{}]]]
+["Look","Looking around",[[240,{side:1}],[180,{side:1,earR:2,nose:1}],[180,{}],[240,{side:-1}],[180,{side:-1,earL:2,nose:1}],[180,{}]]],
+["Surprise","Surprised",[[170,{}],[80,{stretch:2,eye:"wide",earR:3,paw:1},-1],[130,{eye:"wide",mouth:1,paw:2},-2],[250,{eye:"wide",paw:1}],[120,{squash:1,eye:"half"}],[250,{}]]],
+["Shy","Shy",[[180,{}],[120,{tilt:1,eye:"half",paw:1}],[150,{groom:3,eye:"closed",tilt:2}],[350,{groom:3,eye:"closed",tilt:2,earR:3}],[140,{groom:1,eye:"half"}],[250,{}]]],
+["Sneeze","Tiny sneeze",[[160,{}],[150,{head:1,eye:"half",nose:1}],[190,{stretch:1,eye:"closed",mouth:1,earL:2}],[65,{squash:2,eye:"closed",sneeze:1}],[95,{sneeze:2,earR:3,eye:"wide"}],[160,{sneeze:3,eye:"half"}],[220,{}]]],
+["Shake","Ear shake",[[120,{}],[75,{tilt:-2,earL:4,earR:1}],[75,{tilt:2,earR:4,earL:1}],[75,{tilt:-1,earL:3,earR:2}],[85,{tilt:1,earL:1,earR:3}],[100,{earL:2}],[200,{}]]],
+["Dig","Digging",[[160,{side:1}],[100,{side:1,head:2,dig:1}],[90,{side:1,head:2,dig:2}],[90,{side:1,head:2,dig:3}],[90,{side:1,head:2,dig:2}],[90,{side:1,head:2,dig:3}],[160,{side:1,dig:4}],[220,{side:1}]]],
+["Dance","Dancing",[[140,{eye:"happy"}],[100,{tilt:-2,paw:2,eye:"happy",dance:1},-1],[120,{tilt:-1,paw:2,eye:"happy",dance:2}],[100,{tilt:2,paw:2,eye:"happy",dance:3},-1],[120,{tilt:1,paw:2,eye:"happy",dance:4}],[100,{stretch:1,eye:"happy",paw:2},-2],[140,{squash:1,eye:"happy"}],[220,{eye:"happy"}]]],
+["Listen","Listening",[[180,{}],[130,{listen:1,tilt:1}],[150,{listen:2,tilt:1,eye:"wide"}],[450,{listen:2,tilt:1}],[120,{listen:1,earR:2}],[200,{}]]],
+["Tail","Tail wiggle",[[160,{}],[120,{side:-1,tail:1}],[110,{side:-1,tail:2}],[110,{side:-1,tail:3}],[110,{side:-1,tail:2}],[170,{side:-1}],[230,{}]]],
+["Peek","Peekaboo",[[180,{squash:2,eye:"closed",paw:2}],[150,{squash:2,eye:"half",paw:2}],[100,{stretch:1,eye:"wide",paw:1}],[160,{eye:"happy",paw:1}],[250,{}],[140,{squash:1,eye:"half"}]]],
+["Flop","Cozy flop",[[180,{eye:"half"}],[130,{tilt:2,squash:1,earL:2}],[120,{lay:1,eye:"half"}],[130,{lay:2,eye:"closed",flop:1}],[200,{lay:2,eye:"closed",flop:2}],[500,{lay:2,eye:"closed"}]]]
 ];
 function raster(k={}){
  const a=Array.from({length:H},()=>Array(W).fill(0));
@@ -41,14 +51,14 @@ function raster(k={}){
   poly([[16,20],[19,17],[23,18],[27,21],[28,26],[25,28],[22,26],[20,22]],1);
   poly([[18,20],[20,18],[23,19],[26,22],[27,25],[25,27],[23,25],[20,21]],2);
   rect(7,low?30:28,3,1,1);rect(14,low?30:28,3,1,1);put(11,low?32:30,3);
-  oval(8,36,4,2);oval(17,36,4,2);line(25,36,29,36,4);
+  oval(8,36,4,2);oval(17,36,4,2);line(25,36,29,36,4);if(k.flop){oval(28,34-k.flop,5,3);put(33,29,4);}
  } else {
   const sx=side?2:0, hy=20+q-st+(k.head||0), hr=10-Math.floor(q/2)+Math.floor(st/2), hx=20+sx+tilt;
   const bodyX=side?17:20,bodyY=30+Math.floor(q/2)-Math.floor(st/2),bodyR=8-Math.floor(q/2)+Math.floor(st/2);
-  oval(side?6:32,31,5,5);oval(bodyX,bodyY,12+q-st,bodyR+(br===2?1:0));
+  oval(side?6:32,31-(k.tail||0),5+(k.tail===2?1:0),5);oval(bodyX,bodyY,12+q-st,bodyR+(br===2?1:0));
   // Ear polygons independently deform around their roots. Width and root stay anchored.
   function ear(root,dir,bend,other){
-   const top=2+q-st+Math.floor(br/2),rootY=hy-5;
+   const top=2+q-st+Math.floor(br/2)-(other?0:(k.listen||0)),rootY=hy-5;
    const raw=[[0,rootY],[1,top+9],[3,top+4],[6,top+1],[10,top],[13,top+2],[15,top+5+bend],[14,top+8+bend],[11,top+10+bend],[8,top+9+bend],[6,top+7],[5,rootY+1]];
    const map=p=>[root+dir*p[0],p[1]+(other?1:0)];
    poly(raw.map(map),1);
@@ -70,15 +80,18 @@ function raster(k={}){
   if(!side){line(hx+7,hy+6,hx+8,hy+5,3);line(hx+9,hy+5,hx+10,hy+4,3)}
   if(k.mouth)oval(hx,hy+6,2,k.mouth,1);
   // Feet are pinned to baseline except on airborne poses; paws overlap head during grooming.
-  if(k.feet===2){oval(bodyX-8,35,5,2);oval(bodyX+8,34,5,2)}
+  if(k.dance){oval(bodyX-7-(k.dance%2),35-(k.dance<=2?2:0),5,3);oval(bodyX+7+(k.dance%2),35-(k.dance>=3?2:0),5,3)}
+  else if(k.feet===2){oval(bodyX-8,35,5,2);oval(bodyX+8,34,5,2)}
   else{oval(bodyX-6-q,35,5,3);oval(bodyX+6+q,35,5,3)}
   const pawY=29-(k.paw||0)*2+q;
-  if(k.groom){oval(hx-5,k.groom===2?hy+2:hy+6,4,3);oval(hx+5,k.groom>=3?hy+3:pawY,4,3)}
+  if(k.dig){oval(hx+5,31-(k.dig%2)*3,4,3);oval(hx+10,34-(k.dig%2===0?3:0),4,3);put(35,36-k.dig,4);put(37,33+k.dig%3,1)}
+  else if(k.groom){oval(hx-5,k.groom===2?hy+2:hy+6,4,3);oval(hx+5,k.groom>=3?hy+3:pawY,4,3)}
   else if(k.wave){oval(hx-6,pawY,4,3);oval(hx+10+(k.wave===3?1:0),hy+3-(k.wave%2)*3,4,3)}
   else {oval(bodyX-5,pawY,4,3);oval(bodyX+5,pawY,4,3)}
   if(k.prop==="carrot"){poly([[16,25],[24,27],[20,35],[17,35],[15,31]],1);poly([[17,27],[22,28],[19,33],[17,32]],3);line(19,26,17,23,1);line(20,26,22,23,1);put(20,30,4)}
   if(k.prop==="book"){poly([[10,28],[15,27],[20,29],[25,27],[30,28],[29,35],[20,37],[11,35]],1);poly([[12,29],[16,29],[19,30],[19,35],[13,34]],2);poly([[21,30],[25,29],[28,29],[27,34],[21,35]],2);if(k.page)line(20,30,20+k.page*2,27+k.page,4)}
   if(k.prop==="plant"){rect(17,31,8,6,1);rect(18,32,6,4,4);line(20,31,20,25,1);line(20,29,17,27,3);line(20,27,23,25,3);if(k.water){put(25,24+k.water*2,3);put(27,23+k.water*2,3)}}
+  if(k.sneeze){put(hx+11+k.sneeze,hy+3,1);put(hx+13+k.sneeze,hy+1,1);put(hx+12+k.sneeze,hy+6,1)}
   if(side<0)for(let y=0;y<H;y++)a[y].reverse();
  }
  return a.flat();

@@ -35,9 +35,9 @@ class Life {
         to=anchor+(delta>16?16:delta< -16?-16:delta);
         moving=from!=to;setClip(Clip::Hop,now);
     }
-    Clip idleVariant(){static const Clip variants[]={Clip::Idle,Clip::Idle,Clip::Blink,Clip::Ear,Clip::Sniff,Clip::Look};return variants[random()%6];}
+    Clip idleVariant(){static const Clip variants[]={Clip::Idle,Clip::Idle,Clip::Blink,Clip::Ear,Clip::Sniff,Clip::Look,Clip::Listen,Clip::Shake,Clip::Tail,Clip::Sneeze,Clip::Peek};return variants[random()%11];}
     Clip primary(Activity a){
-        switch(a){case Activity::Groom:return Clip::Groom;case Activity::Read:return Clip::Read;case Activity::Garden:return Clip::Garden;case Activity::Eat:return Clip::Eat;case Activity::Sleep:return Clip::SleepDown;case Activity::Curious:return Clip::Curious;case Activity::Cuddle:return Clip::Happy;case Activity::Play:return Clip::Binky;case Activity::Stretch:return Clip::Stretch;case Activity::Yawn:return Clip::Yawn;case Activity::Loaf:return Clip::Loaf;case Activity::Explore:return Clip::Sniff;default:return idleVariant();}
+        switch(a){case Activity::Groom:return Clip::Groom;case Activity::Read:return Clip::Read;case Activity::Garden:return Clip::Garden;case Activity::Eat:return Clip::Eat;case Activity::Sleep:return Clip::SleepDown;case Activity::Curious:{static const Clip variants[]={Clip::Curious,Clip::Surprise,Clip::Listen};return variants[random()%3];}case Activity::Cuddle:return Clip::Happy;case Activity::Play:return Clip::Binky;case Activity::Stretch:return Clip::Stretch;case Activity::Yawn:return Clip::Yawn;case Activity::Loaf:return random()%3==0?Clip::Flop:Clip::Loaf;case Activity::Explore:return Clip::Sniff;default:return idleVariant();}
     }
     void startActivity(Activity a,uint32_t now,uint32_t duration,int target){
         anchor=position(now);from=to=anchor;moving=false;previewing=false;
@@ -52,9 +52,9 @@ class Life {
         if(previewing){setClip(previewClip,now);return;}
         if(clip==Clip::Wake&&anchor!=destination){hopToward(now);return;}
         if(current==Activity::Sleep){setClip(Clip::Sleep,now);return;}
-        if(current==Activity::Cuddle){setClip(clip==Clip::Happy?Clip::Wave:Clip::Idle,now);return;}
-        if(current==Activity::Play){setClip(clip==Clip::Binky?Clip::Happy:Clip::Binky,now);return;}
-        if(current==Activity::Explore){setClip(clip==Clip::Sniff?Clip::Look:Clip::Sniff,now);return;}
+        if(current==Activity::Cuddle){setClip(clip==Clip::Happy?(random()%2?Clip::Wave:Clip::Shy):Clip::Idle,now);return;}
+        if(current==Activity::Play){setClip(clip==Clip::Binky?(random()%2?Clip::Happy:Clip::Dance):Clip::Binky,now);return;}
+        if(current==Activity::Explore){setClip(clip==Clip::Sniff?(random()%2?Clip::Look:Clip::Dig):Clip::Sniff,now);return;}
         setClip(primary(current),now);
     }
 public:
