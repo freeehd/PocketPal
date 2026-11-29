@@ -13,7 +13,17 @@
 #ifndef POCKETPAL_WIFI_TX_POWER
 #define POCKETPAL_WIFI_TX_POWER WIFI_POWER_8_5dBm
 #endif
+#include <qrcode.h>
 #include "Pet.h"
+#include "PressInput.h"
+#ifndef POCKETPAL_FSR_SENSE
+#define POCKETPAL_FSR_SENSE 0
+#endif
+#ifndef POCKETPAL_FSR_RETURN
+#define POCKETPAL_FSR_RETURN 1
+#endif
+static_assert(POCKETPAL_FSR_SENSE != POCKETPAL_FSR_RETURN, "FSR pins must differ");
+
 #include "Portal.h"
 #ifndef POCKETPAL_SDA
 #define POCKETPAL_SDA 8
@@ -21,6 +31,7 @@
 #ifndef POCKETPAL_SCL
 #define POCKETPAL_SCL 9
 #endif
+static_assert(POCKETPAL_FSR_SENSE != POCKETPAL_SDA && POCKETPAL_FSR_SENSE != POCKETPAL_SCL && POCKETPAL_FSR_RETURN != POCKETPAL_SDA && POCKETPAL_FSR_RETURN != POCKETPAL_SCL, "FSR pins must not overlap OLED");
 using namespace pocketpal;
 U8G2_SH1106_128X64_NONAME_F_HW_I2C display(U8G2_R0,U8X8_PIN_NONE,POCKETPAL_SCL,POCKETPAL_SDA);
 WebServer server(80);
@@ -32,6 +43,49 @@ uint32_t disconnectedAt=0; bool disconnected=false;
 uint32_t lastDiagnostic=0;
 uint32_t lastFrame=0,lastMinute=0,lastSave=0,lastAction=0,restartAt=0,lastRetry=0;
 uint32_t reactionAt=0; Action reaction=Action::Pet; bool reacting=false;
+QRCode wifiQR;
+uint8_t wifiQRBytes[128];
+bool qrReady=false, manualSetupView=false, showQR=true;
+uint32_t setupViewAt=0;
+PressInput fsr;
+void buildWifiQR(){
+    // Both fields are generated locally: fixed ASCII SSID and hex password.
+    // Version 3-L allows up to 53 bytes in byte mode.
+    char payload[64];
+    int len=snprintf(payload,sizeof(payload),"WIFI:T:WPA;S:%s;P:%s;;",apName.c_str(),admin.c_str());
+    qrReady=len>0 && len<=53 && qrcode_getBufferSize(3)<=sizeof(wifiQRBytes)
+        && qrcode_initText(&wifiQR,wifiQRBytes,3,ECC_LOW,payload)==0;
+    Serial.printf("[setup] Wi-Fi QR %s\n",qrReady?"ready":"unavailable; use text");
+}
+void drawSetupQR(){
+    // Standard dark modules on a light field, including a 4-module quiet zone.
+    constexpr uint8_t scale=1, quiet=4, x0=2, y0=13;
+    const uint8_t side=(wifiQR.size+2*quiet)*scale;
+    display.setDrawColor(1);display.drawBox(x0,y0,side,side);
+    display.setDrawColor(0);
+    for(uint8_t y=0;y<wifiQR.size;y++)for(uint8_t x=0;x<wifiQR.size;x++)
+        if(qrcode_getModule(&wifiQR,x,y))display.drawBox(x0+(x+quiet)*scale,y0+(y+quiet)*scale,scale,scale);
+    display.setDrawColor(1);
+    display.drawStr(0,8,"SCAN TO JOIN WI-FI");
+    display.drawStr(43,20,apName.c_str());
+    display.drawStr(43,32,"iPhone Camera");
+    display.drawStr(43,44,"Tap for password");
+    display.drawStr(0,63,"Then: 192.168.4.1");
+}
+bool applyAction(Action action,uint32_t now){
+    if(acted&&uint32_t(now-lastAction)<900)return false;
+    acted=true;lastAction=now;pet.act(action);reaction=action;reactionAt=now;reacting=true;dirty=true;return true;
+}
+void pollFSR(uint32_t now){
+    if(!fsr.update(digitalRead(POCKETPAL_FSR_SENSE)==LOW,now))return;
+    if(setupMode){
+        if(apReady&&qrReady){
+            if(!manualSetupView)showQR=uint32_t(now-setupViewAt)%28000<20000;
+            showQR=!showQR;manualSetupView=true;
+        }
+        Serial.println("[fsr] Setup screen tap");
+    }else if(applyAction(Action::Pet,now))Serial.println("[fsr] Rabbit petted");
+}
 struct Save { uint32_t magic=0x50504C31; Pet data; };
 void savePet(){ if(!prefsOK)return; Save s; s.data=pet; if(prefs.putBytes("pet-v1",&s,sizeof(s))==sizeof(s))dirty=false; }
 void loadPet(){ if(prefs.getBytesLength("pet-v1")==sizeof(Save)){Save s;if(prefs.getBytes("pet-v1",&s,sizeof(s))==sizeof(s)&&s.magic==0x50504C31&&s.data.valid())pet=s.data;}}
@@ -44,6 +98,7 @@ void drawRabbit(int x,int y,bool blink){
 void render(){
     display.clearBuffer(); display.setFont(u8g2_font_5x7_tr); uint32_t now=millis();
     if(setupMode&&!apReady){display.drawStr(0,10,"WI-FI AP FAILED");display.drawStr(0,24,"Retrying setup...");display.drawStr(0,38,"Check serial log");}
+    else if(setupMode&&qrReady&&(manualSetupView?showQR:uint32_t(now-setupViewAt)%28000<20000)){drawSetupQR();}
     else if(setupMode){display.drawStr(0,7,"JOIN WI-FI:");display.drawStr(0,17,apName.c_str());display.drawStr(0,28,"Password / admin:");display.drawStr(0,38,admin.c_str());display.drawStr(0,49,"Open 192.168.4.1");display.drawStr(0,60,"Login: admin");}
     else {
         display.drawFrame(6,8,31,23);display.drawVLine(21,8,23);display.drawHLine(6,19,31);display.drawCircle(29,14,3);
@@ -68,7 +123,7 @@ void routes(){
     const char* headers[]={"X-PocketPal"};server.collectHeaders(headers,1);
     server.on("/",HTTP_GET,[]{if(auth()){server.sendHeader("Cache-Control","no-store");server.send_P(200,"text/html; charset=utf-8",PORTAL);}});
     server.on("/api/state",HTTP_GET,[]{if(auth())sendState();});
-    server.on("/api/action",HTTP_POST,[]{if(!auth(true))return;String a=server.arg("action");Action action;if(a=="feed")action=Action::Feed;else if(a=="pet")action=Action::Pet;else if(a=="play")action=Action::Play;else if(a=="rest")action=Action::Rest;else{server.send(400,"application/json","{\"error\":\"unknown action\"}");return;}uint32_t now=millis();if(acted&&uint32_t(now-lastAction)<900){server.send(429,"application/json","{\"error\":\"slow down\"}");return;}acted=true;lastAction=now;pet.act(action);reaction=action;reactionAt=now;reacting=true;dirty=true;sendState();});
+    server.on("/api/action",HTTP_POST,[]{if(!auth(true))return;String a=server.arg("action");Action action;if(a=="feed")action=Action::Feed;else if(a=="pet")action=Action::Pet;else if(a=="play")action=Action::Play;else if(a=="rest")action=Action::Rest;else{server.send(400,"application/json","{\"error\":\"unknown action\"}");return;}uint32_t now=millis();if(!applyAction(action,now)){server.send(429,"application/json","{\"error\":\"slow down\"}");return;}sendState();});
     server.on("/api/wifi",HTTP_POST,[]{if(!auth(true))return;if(!prefsOK){server.send(503,"application/json","{\"error\":\"storage unavailable\"}");return;}String s=server.arg("ssid"),p=server.arg("password");if(s.length()<1||s.length()>32||p.length()>63||(p.length()>0&&p.length()<8)){server.send(400,"application/json","{\"error\":\"invalid wifi\"}");return;}if(prefs.putString("wifi-pass",p)!=p.length()||prefs.putString("ssid",s)!=s.length()){server.send(500,"application/json","{\"error\":\"save failed\"}");return;}if(dirty)savePet();server.send(200,"application/json","{\"ok\":true}");restarting=true;restartAt=millis();});
     server.onNotFound([]{server.send(404,"text/plain","Not found");});server.begin();
 }
@@ -84,7 +139,7 @@ bool startSetupAP(){
     IPAddress ip(192,168,4,1), mask(255,255,255,0);
     if(!WiFi.softAPConfig(ip,ip,mask)){Serial.println("[wifi] AP IP configuration failed");return false;}
     if(!WiFi.softAP(apName.c_str(),admin.c_str(),POCKETPAL_WIFI_CHANNEL,0,2)){Serial.println("[wifi] softAP failed");return false;}
-    apReady=true;
+    apReady=true;manualSetupView=false;showQR=true;setupViewAt=millis();buildWifiQR();
     wifi_config_t cfg{};
     esp_err_t err=esp_wifi_get_config(WIFI_IF_AP,&cfg);
     Serial.printf("[wifi] AP ready: %s, IP %s, requested channel %d, BSSID %s\n",apName.c_str(),WiFi.softAPIP().toString().c_str(),POCKETPAL_WIFI_CHANNEL,WiFi.softAPmacAddress().c_str());
@@ -94,6 +149,9 @@ bool startSetupAP(){
 }
 void setup(){
     Serial.begin(115200);delay(750);
+    // Passive two-lead FSR only. Sense is weakly pulled high; return can only sink.
+    pinMode(POCKETPAL_FSR_SENSE,INPUT_PULLUP);
+    pinMode(POCKETPAL_FSR_RETURN,OUTPUT_OPEN_DRAIN);digitalWrite(POCKETPAL_FSR_RETURN,LOW);
     Serial.printf("\n[PocketPal] Boot; reset reason=%d, free heap=%lu\n",int(esp_reset_reason()),(unsigned long)ESP.getFreeHeap());
     Serial.println("[boot] Initializing OLED");display.begin();display.setContrast(90);
     Serial.println("[boot] Opening preferences");prefsOK=prefs.begin("pocketpal",false);if(prefsOK){loadPet();admin=prefs.getString("admin","");ssid=prefs.getString("ssid","");wifiPass=prefs.getString("wifi-pass","");}
@@ -110,7 +168,7 @@ void setup(){
     routes();lastMinute=lastSave=lastFrame=lastRetry=millis();render();
 }
 void loop(){
-    server.handleClient();uint32_t now=millis();
+    server.handleClient();uint32_t now=millis();pollFSR(now);
     if(uint32_t(now-lastDiagnostic)>=5000){lastDiagnostic=now;Serial.printf("[status] uptime=%lus heap=%lu mode=%d STA=%d AP=%s clients=%u IP=%s\n",(unsigned long)(now/1000),(unsigned long)ESP.getFreeHeap(),int(WiFi.getMode()),int(WiFi.status()),apReady?"ready":"off",unsigned(WiFi.softAPgetStationNum()),(setupMode?WiFi.softAPIP():WiFi.localIP()).toString().c_str());}if(restarting&&uint32_t(now-restartAt)>1000)ESP.restart();
     if(uint32_t(now-lastMinute)>=60000){lastMinute+=60000;pet.minute();dirty=true;}
     if(dirty&&uint32_t(now-lastSave)>=60000){lastSave=now;savePet();}

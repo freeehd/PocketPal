@@ -19,6 +19,10 @@ Assumed I2C display wiring (verify against your board; the pins are configurable
 
 GPIO 8/9 are strapping pins on the ESP32-C3; if the display interferes with boot or upload, move I2C to suitable free pins and change the flags. Confirm OLED I2C address (U8g2 default 0x3C); check 3.3V compatibility and actual flash capacity. The generic `esp32-c3-devkitm-1` PlatformIO target is provisional for the Super Mini. USB serial configuration may depend on your board.
 
+### Optional physical pet input (GPIO 0 and 1)
+
+For a **bare passive two-terminal FSR only**, connect its two leads between GPIO 0 (weak pull-up input) and GPIO 1 (open-drain LOW return). No connection to external power. Do not use this wiring for a powered sensor module or a circuit that drives either pin. The sensor is treated as a digital threshold button, not a calibrated force measurement. Release it during boot. A debounced tap pets the rabbit; holding does not repeat. While in setup, tapping switches QR/text views. If the sensor does not reliably release or trigger, use a proper ADC voltage divider (FSR to 3.3 V, 10 kΩ from sense GPIO to GND), and change the firmware to analog mode; that alternative is not implemented in this preview.
+
 ## Build and upload
 
 Install PlatformIO Core or VS Code PlatformIO extension, connect the device, then run:
@@ -34,7 +38,7 @@ If the board does not enter the bootloader, use its BOOT/RESET buttons as docume
 ## First setup
 
 1. On first boot, the OLED shows a unique `PocketPal-XXXX` Wi-Fi network and a generated 16-character password.
-2. Join it from your iPhone, then open `http://192.168.4.1` in Safari. Sign in as `admin` using the displayed password. Save that password in your password manager.
+2. Scan the Wi-Fi QR with the iPhone Camera and join the network, or use the text credentials. The setup screen alternates QR (20 s) and text (8 s); an FSR tap toggles and holds the selected page. QR uses a 29-module symbol at one pixel per module with a four-module quiet zone; camera scan success depends on the physical OLED and focus. Then open `http://192.168.4.1` in Safari. Sign in as `admin` using the displayed password. Save that password in your password manager.
 3. Enter your home 2.4 GHz Wi-Fi credentials in the portal. The device restarts.
 4. Rejoin home Wi-Fi. Open `http://pocketpal.local` or the IP on the OLED. Sign in again if prompted. Use Safari's Share > Add to Home Screen if desired.
 5. Feed, pet, play or rest; watch the OLED and stats change. If provisioning fails, the device starts its protected setup AP on boot. A power cycle triggers a new connection attempt.
@@ -46,6 +50,8 @@ The prototype uses HTTP Basic auth and a required custom mutation header. This i
 ```sh
 g++ -std=c++11 -Wall -Wextra -Werror -Iinclude tests/pet_test.cpp -o pet_test
 ./pet_test
+g++ -std=c++11 -Wall -Wextra -Werror -Iinclude tests/press_test.cpp -o press_test
+./press_test
 ```
 
 The portable simulation test covers stat boundaries, mood priority, interaction, survival during seven simulated powered-on days and age overflow. The web page uses no third-party CDN. No physical board or firmware compiler was available at packaging time.
