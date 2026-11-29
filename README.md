@@ -45,6 +45,17 @@ If the board does not enter the bootloader, use its BOOT/RESET buttons as docume
 
 The prototype uses deliberately weak public development web credentials (`sahoor` / `1209`), HTTP Basic auth and a required custom mutation header. Anyone on the local network who knows these defaults can control the device. This is **not encrypted** on the LAN; use only a trusted private network. Never port-forward it. Credentials are stored in NVS without configured flash encryption. The full release needs secure provisioning, configurable password rotation, rate limits and backup security. No external service is contacted in this preview.
 
+## Persistence and power-cycle test
+
+Pet actions save immediately to alternating NVS slots with checksum and read-back verification. Unchanged actions do not write again; autonomous changes are checkpointed every minute. A failed write stays dirty and is retried after five seconds. The older valid slot is retained for recovery; the legacy pet-v1 key is imported when possible and never deleted. The web UI reports save errors.
+
+1. Flash normally (do not erase flash). Open USB serial monitor and the web portal.
+2. Pet the rabbit once or twice (at least one second apart). Note friendship and the `[save] OK reason=interaction ... bond=...` log.
+3. Disconnect power after the OK log, reconnect, then look for `[save] RESTORED ... bond=...` on boot. Refresh Safari and compare friendship. No 70-second wait is required after a verified save.
+4. Repeat with the physical FSR. If restoration fails, capture all `[save]` logs, and report whether home Wi-Fi credentials also disappeared.
+
+Do not run erase-flash during this test. Firmware and physical power-cycle validation remain pending for the new storage implementation.
+
 ## Tests
 
 ```sh
@@ -52,6 +63,8 @@ g++ -std=c++11 -Wall -Wextra -Werror -Iinclude tests/pet_test.cpp -o pet_test
 ./pet_test
 g++ -std=c++11 -Wall -Wextra -Werror -Iinclude tests/press_test.cpp -o press_test
 ./press_test
+g++ -std=c++11 -Wall -Wextra -Werror -Iinclude tests/save_test.cpp -o save_test
+./save_test
 ```
 
 The portable simulation test covers stat boundaries, mood priority, interaction, survival during seven simulated powered-on days and age overflow. The web page uses no third-party CDN. No physical board or firmware compiler was available at packaging time.
