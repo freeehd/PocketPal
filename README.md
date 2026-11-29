@@ -2,6 +2,10 @@
 
 A standalone cozy rabbit companion for ESP32-C3 Super Mini and SH1106 128×64 OLED, controlled through an iPhone's browser. No native app, PC daemon or mandatory cloud.
 
+## Phase 2 preview — A living companion
+
+Approved design: cream and pink floppy-tipped rabbit with dark dot eyes, tiny nose, rounded body and paws. Twenty 40×40 frames across ten poses share palette data between OLED and Safari. Autonomous activities, growth (powered-on age plus XP), four early personality tendencies, rename, local day/night via NTP and browser timezone, explicit home/away signals. No passive iPhone detection. Garden and reading are visual activities, not full inventory or garden systems. Full V1 features remain planned. Saves migrate from v2 to v3 with the old keys retained; normal upload only, never erase flash.
+
 ## Current status
 
 Milestone 1 development preview, not hardware validated. The firmware contains a rabbit simulation, basic OLED habitat and reactions, protected Wi-Fi setup, a local HTTP portal and periodic persistence. The full game and integrations are planned in `docs/` and are not yet implemented.
@@ -65,6 +69,8 @@ g++ -std=c++11 -Wall -Wextra -Werror -Iinclude tests/press_test.cpp -o press_tes
 ./press_test
 g++ -std=c++11 -Wall -Wextra -Werror -Iinclude tests/save_test.cpp -o save_test
 ./save_test
+g++ -std=c++11 -Wall -Wextra -Werror -Iinclude tests/life_test.cpp -o life_test
+./life_test
 ```
 
 The portable simulation test covers stat boundaries, mood priority, interaction, survival during seven simulated powered-on days and age overflow. The web page uses no third-party CDN. No physical board or firmware compiler was available at packaging time.

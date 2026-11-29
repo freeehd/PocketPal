@@ -16,6 +16,8 @@
 #include <qrcode.h>
 #include "Pet.h"
 #include "SaveCodec.h"
+#include "Life.h"
+#include <time.h>
 #include <cstring>
 #include "PressInput.h"
 #ifndef POCKETPAL_FSR_SENSE
@@ -39,6 +41,12 @@ U8G2_SH1106_128X64_NONAME_F_HW_I2C display(U8G2_R0,U8X8_PIN_NONE,POCKETPAL_SCL,P
 WebServer server(80);
 Preferences prefs;
 Pet pet;
+Life life;
+const char* presence="Unknown";
+uint32_t presenceAt=0;
+bool clockStarted=false;
+int localHour(){time_t t=time(nullptr);if(t<1700000000||!pet.zoneSet)return -1;int64_t minutes=int64_t(t)/60+pet.utcOffset;return int((minutes%1440+1440)%1440/60);}
+bool nightTime(){int h=localHour();return h>=0&&(h<7||h>=21);}
 String apPassword, ssid, wifiPass, apName;
 // Public development defaults for local web login only.
 static const char WEB_USER[] = "sahoor";
@@ -83,7 +91,7 @@ void drawSetupQR(){
 }
 bool applyAction(Action action,uint32_t now){
     if(acted&&uint32_t(now-lastAction)<900)return false;
-    acted=true;lastAction=now;Pet previous=pet;pet.act(action);reaction=action;reactionAt=now;reacting=true;
+    acted=true;lastAction=now;Pet previous=pet;pet.act(action);reaction=action;reactionAt=now;reacting=true;life.react(action,now);
     if(!samePet(previous,pet))dirty=true;
     if(dirty)savePet("interaction");
     return true;
@@ -99,13 +107,15 @@ void pollFSR(uint32_t now){
     }else if(applyAction(Action::Pet,now))Serial.println("[fsr] Rabbit petted");
 }
 // Legacy ABI is kept only for importing the original preview save.
-struct LegacySave { uint32_t magic; Pet data; };
-const char* const SAVE_KEYS[]={"pet-v2-a","pet-v2-b"};
-bool readSave(int slot,Pet& out,uint32_t& seq){
-    const char* key=SAVE_KEYS[slot];
+struct LegacySave { uint32_t magic; uint8_t happiness,energy,fullness,bond; uint32_t xp,coins,ageMinutes; };
+static_assert(sizeof(LegacySave)==20,"legacy layout");
+const char* const SAVE_KEYS[]={"pet-v3-a","pet-v3-b"};
+const char* const V2_KEYS[]={"pet-v2-a","pet-v2-b"};
+bool readSave(const char* key,Pet& out,uint32_t& seq){
     if(!prefs.isKey(key))return false;
     uint8_t bytes[SAVE_SIZE];
-    if(prefs.getBytesLength(key)!=SAVE_SIZE||prefs.getBytes(key,bytes,sizeof(bytes))!=sizeof(bytes)||!decodeSave(bytes,sizeof(bytes),out,seq)){
+    size_t n=prefs.getBytesLength(key);
+    if((n!=SAVE_SIZE&&n!=V2_SAVE_SIZE)||prefs.getBytes(key,bytes,n)!=n||!decodeSave(bytes,n,out,seq)){
         Serial.printf("[save] Invalid slot %s; ignoring\n",key);return false;
     }
     return true;
@@ -130,17 +140,19 @@ bool savePet(const char* reason){
 }
 void loadPet(){
     Pet a,b;uint32_t sa=0,sb=0;
-    const bool va=readSave(0,a,sa),vb=readSave(1,b,sb);
+    const bool va=readSave(SAVE_KEYS[0],a,sa),vb=readSave(SAVE_KEYS[1],b,sb);
     if(va||vb){
         activeSaveSlot=vb&&(!va||newerSave(sb,sa))?1:0;
         pet=activeSaveSlot==0?a:b;saveGeneration=activeSaveSlot==0?sa:sb;
         Serial.printf("[save] RESTORED slot=%s gen=%lu bond=%u age=%lu happiness=%u energy=%u fullness=%u\n",SAVE_KEYS[activeSaveSlot],(unsigned long)saveGeneration,unsigned(pet.bond),(unsigned long)pet.ageMinutes,unsigned(pet.happiness),unsigned(pet.energy),unsigned(pet.fullness));
         return;
     }
+    const bool oldA=readSave(V2_KEYS[0],a,sa),oldB=readSave(V2_KEYS[1],b,sb);
+    if(oldA||oldB){bool takeB=oldB&&(!oldA||newerSave(sb,sa));pet=takeB?b:a;saveGeneration=takeB?sb:sa;dirty=true;Serial.println("[save] RESTORED v2; migrating without deleting original");savePet("v3-migration");return;}
     if(prefs.isKey("pet-v1")){
         LegacySave old{};
-        if(prefs.getBytesLength("pet-v1")==sizeof(old)&&prefs.getBytes("pet-v1",&old,sizeof(old))==sizeof(old)&&old.magic==0x50504C31u&&old.data.valid()){
-            pet=old.data;dirty=true;Serial.printf("[save] RESTORED legacy bond=%u age=%lu\n",unsigned(pet.bond),(unsigned long)pet.ageMinutes);savePet("migration");return;
+        if(prefs.getBytesLength("pet-v1")==sizeof(old)&&prefs.getBytes("pet-v1",&old,sizeof(old))==sizeof(old)&&old.magic==0x50504C31u&&old.happiness<=100&&old.energy<=100&&old.fullness<=100&&old.bond<=100){
+            pet.happiness=old.happiness;pet.energy=old.energy;pet.fullness=old.fullness;pet.bond=old.bond;pet.xp=old.xp;pet.coins=old.coins;pet.ageMinutes=old.ageMinutes;dirty=true;Serial.printf("[save] RESTORED legacy bond=%u age=%lu\n",unsigned(pet.bond),(unsigned long)pet.ageMinutes);savePet("migration");return;
         }
         Serial.println("[save] Legacy save invalid or incompatible");
     }
@@ -148,40 +160,68 @@ void loadPet(){
     // Keep the legacy key intact, even after a successful migration.
     dirty=true;savePet("initial");
 }
-void drawRabbit(int x,int y,bool blink){
-    display.drawBox(x+4,y,5,19); display.drawBox(x+15,y,5,19);
-    display.drawRBox(x,y+15,24,20,4);display.drawBox(x+3,y+33,7,4);display.drawBox(x+15,y+33,7,4);display.drawRBox(x+23,y+25,5,7,2);
-    display.setDrawColor(0);display.drawVLine(x+6,y+3,12);display.drawVLine(x+17,y+3,12);
-    if(blink||pet.mood()==Mood::Sleepy){display.drawHLine(x+5,y+22,4);display.drawHLine(x+15,y+22,4);}else{display.drawBox(x+5,y+20,3,5);display.drawBox(x+15,y+20,3,5);}display.drawHLine(x+10,y+29,4);display.setDrawColor(1);
+void drawSprite(uint8_t frame,int x,int y){
+    const char* pixels=SPRITES[frame%SPRITE_COUNT];
+    // Cream is lit; dark outline defines internal detail. Pink/shadow use stipple.
+    for(int row=0;row<SPRITE_SIDE;row++){
+        for(int col=0;col<SPRITE_SIDE;col++){
+            char c=pixels[row*SPRITE_SIDE+col];
+            if(c=='0')continue;
+            uint8_t on=c=='2'||(c=='4'&&((row+col)&1)==0);
+            // Preserve the dark facial details, with a one-pixel lit outer edge only
+            // where the silhouette has no adjacent cream interior (e.g. ear tips).
+            if(c=='1')on=0;
+            display.setDrawColor(on);display.drawPixel(x+col,y+row);
+        }
+    }
+    display.setDrawColor(1);
+}
+void drawHabitat(uint32_t now){
+    bool night=nightTime();
+    display.drawFrame(5,12,25,21);display.drawVLine(17,12,21);display.drawHLine(5,22,25);
+    if(night){display.drawDisc(23,17,3);display.setDrawColor(0);display.drawDisc(25,16,3);display.setDrawColor(1);display.drawPixel(10,17);}
+    else{display.drawCircle(23,17,3);display.drawLine(9,28,14,24);display.drawLine(14,24,17,28);}
+    display.drawHLine(0,53,128);
+    display.drawFrame(9,45,9,8);display.drawVLine(13,35,10);display.drawLine(13,40,8,36);display.drawLine(13,39,18,34);
+    display.drawRFrame(101,43,25,10,2);display.drawRFrame(103,39,9,5,2);display.drawHLine(112,46,12);
+    int x=life.position(now);
+    drawSprite(life.frame(now),x,14);
+    display.setFont(u8g2_font_5x7_tr);
+    display.drawStr(0,7,pet.name);
+    const char* label=activityName(life.activity());int tx=128-display.getStrWidth(label);if(tx<0)tx=0;display.drawStr(tx,7,label);
+    if(life.activity()==Activity::Sleep){display.drawStr(x+29,22,"z");display.drawStr(x+35,16,"Z");}
+    if(life.activity()==Activity::Cuddle){int h=x+30;display.drawBox(h,12,2,2);display.drawBox(h+3,12,2,2);display.drawBox(h,14,5,1);display.drawBox(h+1,15,3,1);display.drawPixel(h+2,16);}
+    if(life.activity()==Activity::Curious)display.drawStr(x+35,15,"?");
+    String ip=WiFi.status()==WL_CONNECTED?WiFi.localIP().toString():"Wi-Fi reconnecting";display.drawStr(0,63,ip.c_str());
 }
 void render(){
     display.clearBuffer(); display.setFont(u8g2_font_5x7_tr); uint32_t now=millis();
     if(setupMode&&!apReady){display.drawStr(0,10,"WI-FI AP FAILED");display.drawStr(0,24,"Retrying setup...");display.drawStr(0,38,"Check serial log");}
     else if(setupMode&&qrReady&&(manualSetupView?showQR:uint32_t(now-setupViewAt)%28000<20000)){drawSetupQR();}
     else if(setupMode){display.drawStr(0,7,"JOIN WI-FI:");display.drawStr(0,17,apName.c_str());display.drawStr(0,28,"Wi-Fi password:");display.drawStr(0,38,apPassword.c_str());display.drawStr(0,49,"Open 192.168.4.1");display.drawStr(0,60,"Web: sahoor / 1209");}
-    else {
-        display.drawFrame(6,8,31,23);display.drawVLine(21,8,23);display.drawHLine(6,19,31);display.drawCircle(29,14,3);
-        display.drawHLine(0,52,128);display.drawFrame(98,36,24,16);display.drawVLine(110,36,16);display.drawFrame(9,44,11,8);display.drawVLine(14,30,14);display.drawLine(14,36,8,31);display.drawLine(14,34,21,28);
-        bool active=reacting && uint32_t(now-reactionAt)<2600; if(!active)reacting=false;
-        int x=48+int((now/1800)%9);int y=15;
-        if(active&&reaction==Action::Play)y-=int((now/150)%4)*2;
-        if(active&&reaction==Action::Rest)y+=2;
-        drawRabbit(x,y,(now%5000)<180);
-        if(active){const char* msg=reaction==Action::Feed?"Yum!":reaction==Action::Pet?"<3":reaction==Action::Play?"Hop!":"Zzz";display.drawStr(83,12,msg);}
-        else display.drawStr(83,12,moodName(pet.mood()));
-        String ip=WiFi.status()==WL_CONNECTED?WiFi.localIP().toString():"Wi-Fi reconnecting";display.drawStr(0,63,ip.c_str());
-    }
+    else {drawHabitat(now);}
     display.sendBuffer();
 }
 bool auth(bool mutation=false){
     if(!server.authenticate(WEB_USER,WEB_PASSWORD)){server.requestAuthentication();return false;}
     if(mutation&&server.header("X-PocketPal")!="1"){server.send(403,"application/json","{\"error\":\"header required\"}");return false;}return true;
 }
-void sendState(){char json[320];snprintf(json,sizeof(json),"{\"happiness\":%u,\"energy\":%u,\"fullness\":%u,\"bond\":%u,\"mood\":\"%s\",\"ageMinutes\":%lu,\"saveStatus\":\"%s\",\"saveGeneration\":%lu}",unsigned(pet.happiness),unsigned(pet.energy),unsigned(pet.fullness),unsigned(pet.bond),moodName(pet.mood()),(unsigned long)pet.ageMinutes,(!prefsOK||saveFault)?"error":dirty?"pending":"saved",(unsigned long)saveGeneration);server.sendHeader("Cache-Control","no-store");server.send(200,"application/json",json);}
+void sendState(){
+    char json[640];uint32_t now=millis();
+    snprintf(json,sizeof(json),"{\"happiness\":%u,\"energy\":%u,\"fullness\":%u,\"bond\":%u,\"mood\":\"%s\",\"ageMinutes\":%lu,\"saveStatus\":\"%s\",\"saveGeneration\":%lu,\"name\":\"%s\",\"xp\":%lu,\"stage\":\"%s\",\"personality\":\"%s\",\"activity\":\"%s\",\"pose\":%u,\"frame\":%u,\"x\":%d,\"night\":%s,\"hour\":%d,\"zoneSet\":%s,\"presence\":\"%s\"}",unsigned(pet.happiness),unsigned(pet.energy),unsigned(pet.fullness),unsigned(pet.bond),moodName(pet.mood()),(unsigned long)pet.ageMinutes,(!prefsOK||saveFault)?"error":dirty?"pending":"saved",(unsigned long)saveGeneration,pet.name,(unsigned long)pet.xp,growthStage(pet),personality(pet),activityName(life.activity()),unsigned(activityPose(life.activity())),unsigned(life.frame(now)),life.position(now),nightTime()?"true":"false",localHour(),pet.zoneSet?"true":"false",presence);
+    server.sendHeader("Cache-Control","no-store");server.send(200,"application/json",json);
+}
 void routes(){
     const char* headers[]={"X-PocketPal"};server.collectHeaders(headers,1);
     server.on("/",HTTP_GET,[]{if(auth()){server.sendHeader("Cache-Control","no-store");server.send_P(200,"text/html; charset=utf-8",PORTAL);}});
     server.on("/api/state",HTTP_GET,[]{if(auth())sendState();});
+    server.on("/api/art",HTTP_GET,[]{if(!auth())return;String id=server.arg("id");if(id.length()>2||!id.length()||strspn(id.c_str(),"0123456789")!=id.length()||id.toInt()>=SPRITE_COUNT){server.send(400,"text/plain","Invalid sprite");return;}server.sendHeader("Cache-Control","private, max-age=3600");server.send(200,"text/plain",SPRITES[id.toInt()]);});
+    server.on("/api/profile",HTTP_POST,[]{if(!auth(true))return;String n=server.arg("name"),z=server.arg("offset");char* tail=nullptr;long offset=strtol(z.c_str(),&tail,10);
+        if(!Pet::validName(n.c_str())||!z.length()||!tail||*tail||offset< -720||offset>840){server.send(400,"application/json","{\"error\":\"invalid name or timezone\"}");return;}
+        Pet old=pet;memset(pet.name,0,sizeof(pet.name));memcpy(pet.name,n.c_str(),n.length());pet.utcOffset=int16_t(offset);pet.zoneSet=true;
+        if(!samePet(old,pet))dirty=true;if(dirty)savePet("profile");sendState();
+    });
+    server.on("/api/presence",HTTP_POST,[]{if(!auth(true))return;String v=server.arg("state");if(v=="home"){presence="Home";life.greet(millis());}else if(v=="away")presence="Away";else if(v=="unknown")presence="Unknown";else{server.send(400,"application/json","{\"error\":\"invalid presence\"}");return;}presenceAt=millis();sendState();});
     server.on("/api/action",HTTP_POST,[]{if(!auth(true))return;String a=server.arg("action");Action action;if(a=="feed")action=Action::Feed;else if(a=="pet")action=Action::Pet;else if(a=="play")action=Action::Play;else if(a=="rest")action=Action::Rest;else{server.send(400,"application/json","{\"error\":\"unknown action\"}");return;}uint32_t now=millis();if(!applyAction(action,now)){server.send(429,"application/json","{\"error\":\"slow down\"}");return;}sendState();});
     server.on("/api/wifi",HTTP_POST,[]{if(!auth(true))return;if(!prefsOK){server.send(503,"application/json","{\"error\":\"storage unavailable\"}");return;}String s=server.arg("ssid"),p=server.arg("password");if(s.length()<1||s.length()>32||p.length()>63||(p.length()>0&&p.length()<8)){server.send(400,"application/json","{\"error\":\"invalid wifi\"}");return;}if(prefs.putString("wifi-pass",p)!=p.length()||prefs.putString("ssid",s)!=s.length()){server.send(500,"application/json","{\"error\":\"save failed\"}");return;}if(dirty&&!savePet("wifi-restart")){server.send(503,"application/json","{\"error\":\"pet save failed; retry\"}");return;}server.send(200,"application/json","{\"ok\":true}");restarting=true;restartAt=millis();});
     server.onNotFound([]{server.send(404,"text/plain","Not found");});server.begin();
@@ -224,10 +264,13 @@ void setup(){
     }
     if(WiFi.status()!=WL_CONNECTED){Serial.printf("[wifi] No station connection; status=%d\n",int(WiFi.status()));startSetupAP();}
     else{MDNS.begin("pocketpal");MDNS.addService("http","tcp",80);Serial.printf("[wifi] Home Wi-Fi connected: %s (setup AP off)\n",WiFi.localIP().toString().c_str());}
-    routes();lastMinute=lastSave=lastFrame=lastRetry=millis();render();
+    life.begin(millis(),esp_random());routes();lastMinute=lastSave=lastFrame=lastRetry=millis();render();
 }
 void loop(){
     server.handleClient();uint32_t now=millis();pollFSR(now);
+    if(!clockStarted&&WiFi.status()==WL_CONNECTED){configTime(0,0,"pool.ntp.org","time.nist.gov");clockStarted=true;}
+    if(uint32_t(now-presenceAt)>=12u*60u*60u*1000u){presence="Unknown";presenceAt=now;}
+    life.tick(pet,now,nightTime());
     if(uint32_t(now-lastDiagnostic)>=5000){lastDiagnostic=now;Serial.printf("[status] uptime=%lus heap=%lu mode=%d STA=%d AP=%s clients=%u IP=%s\n",(unsigned long)(now/1000),(unsigned long)ESP.getFreeHeap(),int(WiFi.getMode()),int(WiFi.status()),apReady?"ready":"off",unsigned(WiFi.softAPgetStationNum()),(setupMode?WiFi.softAPIP():WiFi.localIP()).toString().c_str());}if(restarting&&uint32_t(now-restartAt)>1000)ESP.restart();
     if(uint32_t(now-lastMinute)>=60000){lastMinute+=60000;pet.minute();dirty=true;}
     if(dirty&&uint32_t(now-lastSave)>=(saveFault?5000u:60000u))savePet(saveFault?"retry":"periodic");
@@ -238,5 +281,5 @@ void loop(){
         if(uint32_t(now-disconnectedAt)>=60000){Serial.println("[wifi] Falling back to setup AP");startSetupAP();lastRetry=millis();}
         else if(uint32_t(now-lastRetry)>=15000){lastRetry=now;WiFi.reconnect();}
     }else{disconnected=false;}
-    if(uint32_t(now-lastFrame)>=125){lastFrame=now;render();}delay(2);
+    if(uint32_t(now-lastFrame)>=83){lastFrame=now;render();}delay(2);
 }

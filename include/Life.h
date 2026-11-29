@@ -19,6 +19,7 @@ public:
     void begin(uint32_t now,uint32_t entropy){seed=entropy?entropy:1;enter(Activity::Idle,now,2500);}
     Activity activity()const{return current;}
     uint32_t elapsed(uint32_t now)const{return now-started;}
+    void greet(uint32_t now){enter(Activity::Cuddle,now,3500);}
     void react(Action a,uint32_t now){
         switch(a){case Action::Feed:enter(Activity::Eat,now,4500);break;case Action::Pet:enter(Activity::Cuddle,now,3000);break;case Action::Play:enter(Activity::Play,now,5000);break;case Action::Rest:enter(Activity::Sleep,now,12000);break;}
     }
@@ -29,6 +30,8 @@ public:
         if(pet.fullness<=35){enter(Activity::Eat,now,7000);return;}
         static const Activity choices[]={Activity::Idle,Activity::Explore,Activity::Groom,Activity::Read,Activity::Garden,Activity::Curious,Activity::Eat,Activity::Sleep};
         Activity a=night&&random()%3!=0?Activity::Sleep:choices[random()%8];
+        if(!night&&random()%4==0){unsigned best=0;for(unsigned i=1;i<4;i++)if(pet.traits[i]>pet.traits[best])best=i;
+            if(pet.traits[best]>=3){static const Activity favorites[]={Activity::Cuddle,Activity::Explore,Activity::Garden,Activity::Sleep};a=favorites[best];}}
         if(a==current&&!night)a=Activity::Idle==current?Activity::Curious:Activity::Idle;
         enter(a,now,a==Activity::Sleep?18000:5000+random()%7000);
     }
@@ -53,8 +56,8 @@ inline const char* growthStage(const Pet& p){
     return "Baby";
 }
 inline const char* personality(const Pet& p){
-    if(p.bond>=20&&p.bond>=p.xp/8)return "Affectionate";
-    if(p.xp>=80)return "Curious";
-    return "Cozy";
+    unsigned best=0;for(unsigned i=1;i<4;i++)if(p.traits[i]>p.traits[best])best=i;
+    if(p.traits[best]<3)return "Still discovering";
+    static const char* names[]={"Affectionate","Explorer","Curious","Cozy"};return names[best];
 }
 }
