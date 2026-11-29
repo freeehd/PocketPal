@@ -1,0 +1,6 @@
+.pio/
+.vscode/
+.env
+build/
+*.bin
+pet_test
