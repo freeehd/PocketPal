@@ -37,7 +37,10 @@ U8G2_SH1106_128X64_NONAME_F_HW_I2C display(U8G2_R0,U8X8_PIN_NONE,POCKETPAL_SCL,P
 WebServer server(80);
 Preferences prefs;
 Pet pet;
-String admin, ssid, wifiPass, apName;
+String apPassword, ssid, wifiPass, apName;
+// Public development defaults for local web login only.
+static const char WEB_USER[] = "sahoor";
+static const char WEB_PASSWORD[] = "1209";
 bool setupMode=false, apReady=false, dirty=false, restarting=false, prefsOK=false, acted=false;
 uint32_t disconnectedAt=0; bool disconnected=false;
 uint32_t lastDiagnostic=0;
@@ -52,7 +55,7 @@ void buildWifiQR(){
     // Both fields are generated locally: fixed ASCII SSID and hex password.
     // Version 3-L allows up to 53 bytes in byte mode.
     char payload[64];
-    int len=snprintf(payload,sizeof(payload),"WIFI:T:WPA;S:%s;P:%s;;",apName.c_str(),admin.c_str());
+    int len=snprintf(payload,sizeof(payload),"WIFI:T:WPA;S:%s;P:%s;;",apName.c_str(),apPassword.c_str());
     qrReady=len>0 && len<=53 && qrcode_getBufferSize(3)<=sizeof(wifiQRBytes)
         && qrcode_initText(&wifiQR,wifiQRBytes,3,ECC_LOW,payload)==0;
     Serial.printf("[setup] Wi-Fi QR %s\n",qrReady?"ready":"unavailable; use text");
@@ -99,7 +102,7 @@ void render(){
     display.clearBuffer(); display.setFont(u8g2_font_5x7_tr); uint32_t now=millis();
     if(setupMode&&!apReady){display.drawStr(0,10,"WI-FI AP FAILED");display.drawStr(0,24,"Retrying setup...");display.drawStr(0,38,"Check serial log");}
     else if(setupMode&&qrReady&&(manualSetupView?showQR:uint32_t(now-setupViewAt)%28000<20000)){drawSetupQR();}
-    else if(setupMode){display.drawStr(0,7,"JOIN WI-FI:");display.drawStr(0,17,apName.c_str());display.drawStr(0,28,"Password / admin:");display.drawStr(0,38,admin.c_str());display.drawStr(0,49,"Open 192.168.4.1");display.drawStr(0,60,"Login: admin");}
+    else if(setupMode){display.drawStr(0,7,"JOIN WI-FI:");display.drawStr(0,17,apName.c_str());display.drawStr(0,28,"Wi-Fi password:");display.drawStr(0,38,apPassword.c_str());display.drawStr(0,49,"Open 192.168.4.1");display.drawStr(0,60,"Web: sahoor / 1209");}
     else {
         display.drawFrame(6,8,31,23);display.drawVLine(21,8,23);display.drawHLine(6,19,31);display.drawCircle(29,14,3);
         display.drawHLine(0,52,128);display.drawFrame(98,36,24,16);display.drawVLine(110,36,16);display.drawFrame(9,44,11,8);display.drawVLine(14,30,14);display.drawLine(14,36,8,31);display.drawLine(14,34,21,28);
@@ -115,7 +118,7 @@ void render(){
     display.sendBuffer();
 }
 bool auth(bool mutation=false){
-    if(!server.authenticate("admin",admin.c_str())){server.requestAuthentication();return false;}
+    if(!server.authenticate(WEB_USER,WEB_PASSWORD)){server.requestAuthentication();return false;}
     if(mutation&&server.header("X-PocketPal")!="1"){server.send(403,"application/json","{\"error\":\"header required\"}");return false;}return true;
 }
 void sendState(){char json[256];snprintf(json,sizeof(json),"{\"happiness\":%u,\"energy\":%u,\"fullness\":%u,\"bond\":%u,\"mood\":\"%s\",\"ageMinutes\":%lu}",unsigned(pet.happiness),unsigned(pet.energy),unsigned(pet.fullness),unsigned(pet.bond),moodName(pet.mood()),(unsigned long)pet.ageMinutes);server.sendHeader("Cache-Control","no-store");server.send(200,"application/json",json);}
@@ -138,7 +141,7 @@ bool startSetupAP(){
     Serial.printf("[wifi] TX power configuration %s; actual=%d quarter-dBm\n",powerOK?"OK":"FAILED",int(WiFi.getTxPower()));
     IPAddress ip(192,168,4,1), mask(255,255,255,0);
     if(!WiFi.softAPConfig(ip,ip,mask)){Serial.println("[wifi] AP IP configuration failed");return false;}
-    if(!WiFi.softAP(apName.c_str(),admin.c_str(),POCKETPAL_WIFI_CHANNEL,0,2)){Serial.println("[wifi] softAP failed");return false;}
+    if(!WiFi.softAP(apName.c_str(),apPassword.c_str(),POCKETPAL_WIFI_CHANNEL,0,2)){Serial.println("[wifi] softAP failed");return false;}
     apReady=true;manualSetupView=false;showQR=true;setupViewAt=millis();buildWifiQR();
     wifi_config_t cfg{};
     esp_err_t err=esp_wifi_get_config(WIFI_IF_AP,&cfg);
@@ -154,9 +157,9 @@ void setup(){
     pinMode(POCKETPAL_FSR_RETURN,OUTPUT_OPEN_DRAIN);digitalWrite(POCKETPAL_FSR_RETURN,LOW);
     Serial.printf("\n[PocketPal] Boot; reset reason=%d, free heap=%lu\n",int(esp_reset_reason()),(unsigned long)ESP.getFreeHeap());
     Serial.println("[boot] Initializing OLED");display.begin();display.setContrast(90);
-    Serial.println("[boot] Opening preferences");prefsOK=prefs.begin("pocketpal",false);if(prefsOK){loadPet();admin=prefs.getString("admin","");ssid=prefs.getString("ssid","");wifiPass=prefs.getString("wifi-pass","");}
+    Serial.println("[boot] Opening preferences");prefsOK=prefs.begin("pocketpal",false);if(prefsOK){loadPet();apPassword=prefs.getString("admin","");ssid=prefs.getString("ssid","");wifiPass=prefs.getString("wifi-pass","");}
     else Serial.println("[boot] Preferences unavailable; setup will not persist");
-    if(admin.length()!=16){char b[17];snprintf(b,sizeof(b),"%08lx%08lx",(unsigned long)esp_random(),(unsigned long)esp_random());admin=b;if(prefsOK)prefs.putString("admin",admin);}
+    if(apPassword.length()!=16){char b[17];snprintf(b,sizeof(b),"%08lx%08lx",(unsigned long)esp_random(),(unsigned long)esp_random());apPassword=b;if(prefsOK)prefs.putString("admin",apPassword);}
     char name[24];snprintf(name,sizeof(name),"PocketPal-%04X",unsigned(ESP.getEfuseMac()&0xffff));apName=name;
     WiFi.persistent(false);
     if(ssid.length()){

@@ -38,12 +38,12 @@ If the board does not enter the bootloader, use its BOOT/RESET buttons as docume
 ## First setup
 
 1. On first boot, the OLED shows a unique `PocketPal-XXXX` Wi-Fi network and a generated 16-character password.
-2. Scan the Wi-Fi QR with the iPhone Camera and join the network, or use the text credentials. The setup screen alternates QR (20 s) and text (8 s); an FSR tap toggles and holds the selected page. QR uses a 29-module symbol at one pixel per module with a four-module quiet zone; camera scan success depends on the physical OLED and focus. Then open `http://192.168.4.1` in Safari. Sign in as `admin` using the displayed password. Save that password in your password manager.
+2. Scan the Wi-Fi QR with the iPhone Camera and join the network, or use the text credentials. The setup screen alternates QR (20 s) and text (8 s); an FSR tap toggles and holds the selected page. QR uses a 29-module symbol at one pixel per module with a four-module quiet zone; camera scan success depends on the physical OLED and focus. Then open `http://192.168.4.1` in Safari. Sign in with username `sahoor` and password `1209`. The generated Wi-Fi password is separate and remains unchanged.
 3. Enter your home 2.4 GHz Wi-Fi credentials in the portal. The device restarts.
 4. Rejoin home Wi-Fi. Open `http://pocketpal.local` or the IP on the OLED. Sign in again if prompted. Use Safari's Share > Add to Home Screen if desired.
 5. Feed, pet, play or rest; watch the OLED and stats change. If provisioning fails, the device starts its protected setup AP on boot. A power cycle triggers a new connection attempt.
 
-The prototype uses HTTP Basic auth and a required custom mutation header. This is **not encrypted** on the LAN; use only a trusted private network. Never port-forward it. Credentials are stored in NVS without configured flash encryption. The full release needs secure provisioning, configurable password rotation, rate limits and backup security. No external service is contacted in this preview.
+The prototype uses deliberately weak public development web credentials (`sahoor` / `1209`), HTTP Basic auth and a required custom mutation header. Anyone on the local network who knows these defaults can control the device. This is **not encrypted** on the LAN; use only a trusted private network. Never port-forward it. Credentials are stored in NVS without configured flash encryption. The full release needs secure provisioning, configurable password rotation, rate limits and backup security. No external service is contacted in this preview.
 
 ## Tests
 
