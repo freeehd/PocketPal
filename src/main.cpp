@@ -6,6 +6,13 @@
 #include <U8g2lib.h>
 #include <Wire.h>
 #include <esp_system.h>
+#include <esp_wifi.h>
+#ifndef POCKETPAL_WIFI_CHANNEL
+#define POCKETPAL_WIFI_CHANNEL 1
+#endif
+#ifndef POCKETPAL_WIFI_TX_POWER
+#define POCKETPAL_WIFI_TX_POWER WIFI_POWER_8_5dBm
+#endif
 #include "Pet.h"
 #include "Portal.h"
 #ifndef POCKETPAL_SDA
@@ -72,11 +79,17 @@ bool startSetupAP(){
     WiFi.mode(WIFI_OFF); delay(150);
     if(!WiFi.mode(WIFI_AP)){Serial.println("[wifi] AP mode failed");return false;}
     delay(150);
+    bool powerOK=WiFi.setTxPower(POCKETPAL_WIFI_TX_POWER);
+    Serial.printf("[wifi] TX power configuration %s; actual=%d quarter-dBm\n",powerOK?"OK":"FAILED",int(WiFi.getTxPower()));
     IPAddress ip(192,168,4,1), mask(255,255,255,0);
     if(!WiFi.softAPConfig(ip,ip,mask)){Serial.println("[wifi] AP IP configuration failed");return false;}
-    if(!WiFi.softAP(apName.c_str(),admin.c_str(),1,0,2)){Serial.println("[wifi] softAP failed");return false;}
+    if(!WiFi.softAP(apName.c_str(),admin.c_str(),POCKETPAL_WIFI_CHANNEL,0,2)){Serial.println("[wifi] softAP failed");return false;}
     apReady=true;
-    Serial.printf("[wifi] AP ready: %s, IP %s, channel 1\n",apName.c_str(),WiFi.softAPIP().toString().c_str());
+    wifi_config_t cfg{};
+    esp_err_t err=esp_wifi_get_config(WIFI_IF_AP,&cfg);
+    Serial.printf("[wifi] AP ready: %s, IP %s, requested channel %d, BSSID %s\n",apName.c_str(),WiFi.softAPIP().toString().c_str(),POCKETPAL_WIFI_CHANNEL,WiFi.softAPmacAddress().c_str());
+    if(err==ESP_OK)Serial.printf("[wifi] Driver config: channel=%u hidden=%u auth=%d beacon=%u ms\n",unsigned(cfg.ap.channel),unsigned(cfg.ap.ssid_hidden),int(cfg.ap.authmode),unsigned(cfg.ap.beacon_interval));
+    else Serial.printf("[wifi] Driver config read failed: %d\n",int(err));
     return true;
 }
 void setup(){
@@ -90,7 +103,7 @@ void setup(){
     WiFi.persistent(false);
     if(ssid.length()){
         Serial.println("[wifi] Saved network found; trying station mode");
-        WiFi.mode(WIFI_STA);WiFi.begin(ssid.c_str(),wifiPass.c_str());uint32_t start=millis();while(WiFi.status()!=WL_CONNECTED&&uint32_t(millis()-start)<15000){display.clearBuffer();display.setFont(u8g2_font_5x7_tr);display.drawStr(0,20,"Connecting Wi-Fi...");display.sendBuffer();delay(250);}
+        WiFi.mode(WIFI_STA);WiFi.setTxPower(POCKETPAL_WIFI_TX_POWER);WiFi.begin(ssid.c_str(),wifiPass.c_str());uint32_t start=millis();while(WiFi.status()!=WL_CONNECTED&&uint32_t(millis()-start)<15000){display.clearBuffer();display.setFont(u8g2_font_5x7_tr);display.drawStr(0,20,"Connecting Wi-Fi...");display.sendBuffer();delay(250);}
     }
     if(WiFi.status()!=WL_CONNECTED){Serial.printf("[wifi] No station connection; status=%d\n",int(WiFi.status()));startSetupAP();}
     else{MDNS.begin("pocketpal");MDNS.addService("http","tcp",80);Serial.printf("[wifi] Home Wi-Fi connected: %s (setup AP off)\n",WiFi.localIP().toString().c_str());}
