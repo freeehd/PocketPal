@@ -168,9 +168,7 @@ void drawSprite(uint8_t frame,int x,int y){
             char c=pixels[row*SPRITE_SIDE+col];
             if(c=='0')continue;
             uint8_t on=c=='2'||(c=='4'&&((row+col)&1)==0);
-            // Preserve the dark facial details, with a one-pixel lit outer edge only
-            // where the silhouette has no adjacent cream interior (e.g. ear tips).
-            if(c=='1')on=0;
+            // Outline and blush are dark; cream and stippled shading are illuminated.
             display.setDrawColor(on);display.drawPixel(x+col,y+row);
         }
     }
@@ -187,8 +185,10 @@ void drawHabitat(uint32_t now){
     int x=life.position(now);
     drawSprite(life.frame(now),x,14);
     display.setFont(u8g2_font_5x7_tr);
-    display.drawStr(0,7,pet.name);
-    const char* label=activityName(life.activity());int tx=128-display.getStrWidth(label);if(tx<0)tx=0;display.drawStr(tx,7,label);
+    const char* label=activityName(life.activity());int tx=128-display.getStrWidth(label);if(tx<0)tx=0;
+    char shortName[17];std::strncpy(shortName,pet.name,sizeof(shortName));shortName[16]=0;
+    while(display.getStrWidth(shortName)>tx-4&&shortName[0])shortName[std::strlen(shortName)-1]=0;
+    display.drawStr(0,7,shortName);display.drawStr(tx,7,label);
     if(life.activity()==Activity::Sleep){display.drawStr(x+29,22,"z");display.drawStr(x+35,16,"Z");}
     if(life.activity()==Activity::Cuddle){int h=x+30;display.drawBox(h,12,2,2);display.drawBox(h+3,12,2,2);display.drawBox(h,14,5,1);display.drawBox(h+1,15,3,1);display.drawPixel(h+2,16);}
     if(life.activity()==Activity::Curious)display.drawStr(x+35,15,"?");
@@ -215,7 +215,7 @@ void routes(){
     const char* headers[]={"X-PocketPal"};server.collectHeaders(headers,1);
     server.on("/",HTTP_GET,[]{if(auth()){server.sendHeader("Cache-Control","no-store");server.send_P(200,"text/html; charset=utf-8",PORTAL);}});
     server.on("/api/state",HTTP_GET,[]{if(auth())sendState();});
-    server.on("/api/art",HTTP_GET,[]{if(!auth())return;String id=server.arg("id");if(id.length()>2||!id.length()||strspn(id.c_str(),"0123456789")!=id.length()||id.toInt()>=SPRITE_COUNT){server.send(400,"text/plain","Invalid sprite");return;}server.sendHeader("Cache-Control","private, max-age=3600");server.send(200,"text/plain",SPRITES[id.toInt()]);});
+    server.on("/api/art",HTTP_GET,[]{if(!auth())return;String id=server.arg("id");if(id.length()>2||!id.length()||strspn(id.c_str(),"0123456789")!=id.length()||id.toInt()>=SPRITE_COUNT){server.send(400,"text/plain","Invalid sprite");return;}server.sendHeader("Cache-Control","no-store");server.send(200,"text/plain",SPRITES[id.toInt()]);});
     server.on("/api/profile",HTTP_POST,[]{if(!auth(true))return;String n=server.arg("name"),z=server.arg("offset");char* tail=nullptr;long offset=strtol(z.c_str(),&tail,10);
         if(!Pet::validName(n.c_str())||!z.length()||!tail||*tail||offset< -720||offset>840){server.send(400,"application/json","{\"error\":\"invalid name or timezone\"}");return;}
         Pet old=pet;memset(pet.name,0,sizeof(pet.name));memcpy(pet.name,n.c_str(),n.length());pet.utcOffset=int16_t(offset);pet.zoneSet=true;
@@ -273,7 +273,7 @@ void loop(){
     life.tick(pet,now,nightTime());
     if(uint32_t(now-lastDiagnostic)>=5000){lastDiagnostic=now;Serial.printf("[status] uptime=%lus heap=%lu mode=%d STA=%d AP=%s clients=%u IP=%s\n",(unsigned long)(now/1000),(unsigned long)ESP.getFreeHeap(),int(WiFi.getMode()),int(WiFi.status()),apReady?"ready":"off",unsigned(WiFi.softAPgetStationNum()),(setupMode?WiFi.softAPIP():WiFi.localIP()).toString().c_str());}if(restarting&&uint32_t(now-restartAt)>1000)ESP.restart();
     if(uint32_t(now-lastMinute)>=60000){lastMinute+=60000;pet.minute();dirty=true;}
-    if(dirty&&uint32_t(now-lastSave)>=(saveFault?5000u:60000u))savePet(saveFault?"retry":"periodic");
+    if(dirty&&uint32_t(millis()-lastSave)>=(saveFault?5000u:60000u))savePet(saveFault?"retry":"periodic");
     if(setupMode){
         if(!apReady&&uint32_t(now-lastRetry)>=10000){startSetupAP();lastRetry=millis();}
     }else if(WiFi.status()!=WL_CONNECTED){
