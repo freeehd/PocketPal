@@ -43,28 +43,28 @@ class Life {
     }
     Clip idleVariant(){static const Clip variants[]={Clip::Idle,Clip::Idle,Clip::Blink,Clip::Ear,Clip::Sniff,Clip::Look,Clip::Listen,Clip::Shake,Clip::Tail,Clip::Sneeze,Clip::Peek,Clip::DoubleBlink,Clip::EarLeft,Clip::EarRight,Clip::Drowse,Clip::WatchWindow,Clip::BackGlance};return variants[random()%(sizeof(variants)/sizeof(variants[0]))];}
     Clip primary(Activity a){
-        switch(a){case Activity::Groom:return Clip::Groom;case Activity::Read:return Clip::Read;case Activity::Garden:return Clip::Garden;case Activity::Eat:return Clip::Eat;case Activity::Sleep:return Clip::SleepDown;case Activity::Curious:{static const Clip variants[]={Clip::Curious,Clip::Surprise,Clip::Listen};return variants[random()%3];}case Activity::Cuddle:return Clip::Happy;case Activity::Play:return Clip::Binky;case Activity::Stretch:return Clip::Stretch;case Activity::Yawn:return Clip::Yawn;case Activity::Loaf:return random()%3==0?Clip::Flop:Clip::Loaf;case Activity::Explore:return Clip::Sniff;default:return idleVariant();}
+        switch(a){case Activity::Groom:return Clip::Groom;case Activity::Read:return Clip::Read;case Activity::Garden:return Clip::Garden;case Activity::Eat:return Clip::Eat;case Activity::Sleep:return Clip::SleepDown;case Activity::Curious:{static const Clip variants[]={Clip::Curious,Clip::Surprise,Clip::Listen};return variants[random()%3];}case Activity::Cuddle:return Clip::Happy;case Activity::Play:return Clip::Binky;case Activity::Stretch:return Clip::Stretch;case Activity::Yawn:return Clip::Yawn;case Activity::Loaf:return Clip::SoftSettle;case Activity::Explore:return Clip::Sniff;default:return idleVariant();}
     }
     void startActivity(Activity a,uint32_t now,uint32_t duration,int target){
         anchor=position(now);from=to=anchor;moving=false;previewing=false;
-        bool wasSleeping=clip==Clip::Sleep||clip==Clip::SleepDown||clip==Clip::Loaf||clip==Clip::Flop||clip==Clip::Dream||clip==Clip::LoafAlert;
+        bool wasSleeping=clip==Clip::Sleep||clip==Clip::SleepDown||clip==Clip::Loaf||clip==Clip::Flop||clip==Clip::Dream||clip==Clip::LoafAlert||clip==Clip::LoafBlink||clip==Clip::SleepSigh||clip==Clip::SoftSettle;
         current=a;started=now;span=duration;destination=bounded(target);initialized=true;
-        if(wasSleeping&&a!=Activity::Sleep&&a!=Activity::Loaf){setClip(Clip::Wake,now);return;}
+        if(wasSleeping&&a!=Activity::Sleep&&a!=Activity::Loaf){bool loaf=clip==Clip::Loaf||clip==Clip::LoafAlert||clip==Clip::LoafBlink||clip==Clip::SoftSettle;setClip(loaf?Clip::SlowRise:Clip::Wake,now);return;}
         if(destination!=anchor){hopToward(now);return;}
         if(wasSleeping&&a==Activity::Sleep){setClip(Clip::Sleep,now);return;}
         setClip(primary(a),now);
     }
     void nextClip(uint32_t now){
-        if(moving){anchor=to;moving=false;from=to=anchor;if(anchor!=destination){hopToward(now);return;}setClip(primary(current),now);return;}
+        if(moving){anchor=to;moving=false;from=to=anchor;if(previewing){if(elapsed(now)<span){destination=anchor>=48?anchor-16:anchor+16;hopToward(now);return;}previewing=false;current=Activity::Idle;started=now;span=1000;setClip(Clip::Idle,now);return;}if(anchor!=destination){hopToward(now);return;}setClip(primary(current),now);return;}
         if(previewing){setClip(previewClip,now);return;}
-        if(clip==Clip::Wake&&anchor!=destination){hopToward(now);return;}
-        if(current==Activity::Sleep){setClip(clip==Clip::Sleep&&random()%5==0?Clip::Dream:Clip::Sleep,now);return;}
+        if((clip==Clip::Wake||clip==Clip::SlowRise)&&anchor!=destination){hopToward(now);return;}
+        if(current==Activity::Sleep){if(clip==Clip::Sleep&&random()%5==0)setClip(random()%2?Clip::Dream:Clip::SleepSigh,now);else setClip(Clip::Sleep,now);return;}
         if(current==Activity::Cuddle){static const Clip v[]={Clip::Nuzzle,Clip::HappySway,Clip::CuddleRest,Clip::Wave,Clip::Shy};setClip(v[random()%5],now);return;}
         if(current==Activity::Play){static const Clip v[]={Clip::TinyHop,Clip::Binky,Clip::HappySway,Clip::Dance};setClip(v[random()%4],now);return;}
         if(current==Activity::Explore){setClip(clip==Clip::Sniff?(random()%2?Clip::Look:Clip::Dig):Clip::Sniff,now);return;}
         if(current==Activity::Groom){setClip(clip==Clip::Groom?Clip::PawWash:Clip::Groom,now);return;}
         if(current==Activity::Eat){setClip(clip==Clip::Eat?Clip::SnackPause:Clip::Eat,now);return;}
-        if(current==Activity::Loaf){setClip(clip==Clip::Loaf?Clip::LoafAlert:Clip::Loaf,now);return;}
+        if(current==Activity::Loaf){setClip(clip==Clip::Loaf?(random()%2?Clip::LoafAlert:Clip::LoafBlink):Clip::Loaf,now);return;}
         if(current==Activity::Read){setClip(clip==Clip::Read?Clip::PageTurn:Clip::Read,now);return;}
         if(current==Activity::Garden){setClip(clip==Clip::Garden?Clip::WaterPause:Clip::Garden,now);return;}
         setClip(primary(current),now);
@@ -89,10 +89,10 @@ public:
         pendingCare=false;int x=position(now);
         switch(a){case Action::Feed:startActivity(Activity::Eat,now,4500,x);break;case Action::Pet:startActivity(Activity::Cuddle,now,3600,x);break;case Action::Play:startActivity(Activity::Play,now,5500,x);break;case Action::Rest:startActivity(Activity::Sleep,now,16000,x);break;}
         // Direct touch must be acknowledged immediately, even if the rabbit was asleep.
-        if(a!=Action::Rest&&clip==Clip::Wake){setClip(primary(current),now);}
+        if(a!=Action::Rest&&(clip==Clip::Wake||clip==Clip::SlowRise)){setClip(primary(current),now);}
     }
     void preview(Clip c,uint32_t now){
-        pendingCare=false;anchor=position(now);from=to=destination=anchor;moving=false;previewing=true;current=Activity::Preview;started=now;span=6000;previewClip=c;setClip(c,now);
+        pendingCare=false;anchor=position(now);from=to=destination=anchor;moving=false;previewing=true;current=Activity::Preview;started=now;span=6000;previewClip=c;if(c==Clip::Hop){destination=anchor>=48?anchor-16:anchor+16;hopToward(now);}else setClip(c,now);
     }
     void tick(const Pet& pet,uint32_t now,bool night){
         if(!initialized)begin(now,1);

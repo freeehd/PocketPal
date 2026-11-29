@@ -10,9 +10,9 @@ function build(poses){
  function height(a,delta){if(!delta)return a.slice();let top=0;while(top<38&&!a.slice(top*40,top*40+40).some(Boolean))top++;const old=39-top,nh=old+delta,nt=39-nh,b=Array(1600).fill(0);for(let y=nt;y<39;y++){let sy=top+Math.min(old-1,Math.floor((y-nt)*old/nh));for(let x=0;x<40;x++)b[y*40+x]=a[sy*40+x];}return b;}
  // Localized displacement of original pixels, never a new anatomy rig.
  // Warp is inverse sampled; paws and bottom contact remain fixed.
- function soft(a,dx,dy,region){
+ function soft(a,dx,dy,region,rest=false){
    let b=a.slice();
-   const range=region==="earL"?[0,0,20,24]:region==="earR"?[20,0,40,24]:[0,0,40,38];
+   const range=region==="earL"?[0,0,20,rest?30:24]:region==="earR"?[20,0,40,rest?30:24]:[0,0,40,38];
    const [l,t,r,bottom]=range;
    for(let y=t;y<bottom;y++)for(let x=l;x<r;x++){
      const w=Math.max(0,Math.min(1,(bottom-1-y)/8));
@@ -30,7 +30,7 @@ function build(poses){
  }
  function lean(a,d){const b=Array(1600).fill(0);for(let y=0;y<40;y++){const dx=y<30?Math.round(d*(30-y)/20):0;for(let x=0;x<40;x++)if(a[y*40+x])put(b,x+dx,y,a[y*40+x]);}return b;}
  function expression(a,kind){ // front idle eye coordinates, deliberately minimal.
-   for(const x of [15,22]){rect(a,x,24,2,2,2);if(kind==="blink")rect(a,x,25,2,1,1);else if(kind==="half")rect(a,x,25,2,1,1);else if(kind==="wide")rect(a,x,23,2,3,1);else rect(a,x,24,2,2,1);}
+   for(const x of [15,22]){rect(a,x,24,2,2,2);if(kind==="blink")rect(a,x,25,3,1,1);else if(kind==="half")rect(a,x,25,2,1,1);else if(kind==="wide")rect(a,x,23,2,3,1);else rect(a,x,24,2,2,1);}
    return a;
  }
  function prop(a,kind,p=0){ // pixel props, not character anatomy
@@ -47,7 +47,7 @@ function build(poses){
    const [name,...mods]=key.split(":");let a=copy(name);
    for(const m of mods){
     if(m==="breath")a=breathe(a,1,name==="sleep"||name==="loaf");else if(m==="breath2")a=breathe(a,2,name==="sleep"||name==="loaf");
-    else if(m==="earL")a=soft(a,0,1,"earL");else if(m==="earL2")a=soft(a,-1,2,"earL");else if(m==="earR")a=soft(a,0,1,"earR");else if(m==="earR2")a=soft(a,1,2,"earR");
+    else if(m==="earL")a=soft(a,0,1,"earL",name==="sleep"||name==="loaf");else if(m==="earL2")a=soft(a,-1,2,"earL",name==="sleep"||name==="loaf");else if(m==="earR")a=soft(a,0,1,"earR",name==="sleep"||name==="loaf");else if(m==="earR2")a=soft(a,1,2,"earR",name==="sleep"||name==="loaf");
     else if(m==="up")a=height(a,1);else if(m==="up2")a=height(a,2);else if(m==="down")a=height(a,-1);else if(m==="down2")a=height(a,-2);
     else if(m==="left")a=lean(a,-1);else if(m==="right")a=lean(a,1);else if(m==="flip")a=mirror(a);
     else if(["blink","half","wide","open"].includes(m))a=expression(a,m);
@@ -56,6 +56,9 @@ function build(poses){
     else if(m==="yawn"){rect(a,19,28,2,2,1);}
     else if(m==="chew"){put(a,18,23,4);put(a,19,24,3);}
     else if(m==="sniff"){put(a,19,26,3);put(a,20,26,3);}
+    else if(m==="loafBlink"){rect(a,11,31,2,2,2);rect(a,20,31,1,2,2);rect(a,10,32,3,1,1);rect(a,19,32,3,1,1);}
+    else if(m==="loafHalf"){rect(a,11,31,2,1,2);rect(a,20,31,1,1,2);}
+    else if(m==="sleepSigh"){put(a,15,34,4);put(a,16,34,4);}
     else throw Error("unknown edit "+m);
    }return a;
  }
@@ -95,7 +98,7 @@ function build(poses){
  ["DoubleBlink","Double blink",[["idle",190],["idle:half",50],["idle:blink",70],["idle:half",50],["idle",130],["idle:half",50],["idle:blink",70],["idle",260]]],
  ["EarLeft","Left ear perk",[["idle",180],["idle:earL",100],["idle:earL2",220],["idle:earL",100],["idle",240]]],
  ["EarRight","Right ear perk",[["idle",180],["idle:earR",100],["idle:earR2",220],["idle:earR",100],["idle",240]]],
- ["Dream","Dreaming",[["sleep",600],["sleep:breath",420],["sleep:earL",150],["sleep:breath2",380],["sleep:earR",160],["sleep",650]]],
+ ["Dream","Dreaming",[["sleep",600],["sleep:breath",420],["sleep:earL",150],["sleep:breath2",380],["sleep:earR",160],["sleep:sleepSigh",210],["sleep",650]]],
  ["Drowse","Drowsy",[["idle",220],["idle:half",350],["idle:blink",180],["idle:half:down",180],["idle:half",350],["idle",200]]],
  ["Nuzzle","Nuzzling",[["idle",180],["happy:left",140],["happy:left:down",160],["happy:down",120],["happy:right:down",160],["happy:right",140],["happy",300]]],
  ["TinyHop","Tiny hop",[["idle",160],["crouch:down",95],["air:up",55,-1],["air:earL",70,-3],["air:earR",60,-2],["land:down",80],["land",120],["idle",250]]],
@@ -104,10 +107,14 @@ function build(poses){
  ["BackGlance","Looking back",[["back",300],["back:earL",150],["side",350],["curious",300],["side",220],["back",320]]],
  ["SnackPause","Snack break",[["eat",300],["eat:chew",120],["eat:down",140],["eat",450],["eat:chew",120],["eat:breath",250],["eat",350]]],
  ["PawWash","Paw washing",[["groom",200],["groom:down",110],["groom:left:earR",160],["groom",130],["groom:right:earL",160],["groom:down",110],["groom",250]]],
- ["LoafAlert","Alert loaf",[["loaf",420],["loaf:breath",220],["loaf:earL",140],["loaf:earR",140],["loaf:breath2",280],["loaf",450]]],
+ ["LoafAlert","Alert loaf",[["loaf",420],["loaf:breath",220],["loaf:earL",140],["loaf:earR",140],["loaf:loafHalf",100],["loaf:loafBlink",90],["loaf:loafHalf",100],["loaf:breath2",280],["loaf",450]]],
  ["PageTurn","Turning a page",[["idle:book",350],["idle:book1",130],["idle:book2",130],["idle:half:book",250],["idle:book",500]]],
  ["WaterPause","Watering pause",[["idle:plant",280],["idle:plant1",140],["idle:plant2",130],["idle:plant3",140],["idle:plant:earR",230],["idle:plant",400]]],
- ["CuddleRest","Cuddle rest",[["happy",300],["happy:breath",350],["happy:breath2",450],["happy:breath",350],["happy",300]]]
+ ["CuddleRest","Cuddle rest",[["happy",300],["happy:breath",350],["happy:breath2",450],["happy:breath",350],["happy",300]]],
+ ["LoafBlink","Sleepy loaf",[["loaf",400],["loaf:loafHalf",180],["loaf:loafBlink",360],["loaf:loafHalf",180],["loaf",400]]],
+ ["SleepSigh","Sleepy sigh",[["sleep",700],["sleep:breath",350],["sleep:breath2:sleepSigh",400],["sleep:sleepSigh",220],["sleep",700]]],
+ ["SoftSettle","Tucking paws",[["idle",200],["idle:half:down",140],["crouch",180],["crouch:down2",160],["loaf:breath",180],["loaf",650]]],
+ ["SlowRise","Slow rise",[["loaf",400],["loaf:earL",130],["crouch:down",180],["crouch",150],["idle:half:down",150],["idle:half",150],["idle",300]]]
  ];
  const frames=[],lookup=new Map(),clips=[];
  for(const [id,label,keys] of specs){
