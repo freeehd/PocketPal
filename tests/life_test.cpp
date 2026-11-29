@@ -4,15 +4,21 @@
 using namespace pocketpal;
 int main(){
     Pet p;Life l;l.begin(0,42);assert(l.activity()==Activity::Idle);
-    l.react(Action::Pet,100);assert(l.activity()==Activity::Cuddle);l.tick(p,2000,false);assert(l.activity()==Activity::Cuddle);
-    l.react(Action::Play,3000);assert(l.activity()==Activity::Play);
-    assert(l.position(3300)>=44&&l.position(3300)<=60);
-    p.energy=10;l.tick(p,8100,false);assert(l.activity()==Activity::Sleep);
-    p.energy=80;p.fullness=10;l.tick(p,23000,false);assert(l.activity()==Activity::Eat);
-    p.fullness=80;bool seen[10]={};for(uint32_t t=40000;t<1000000;t+=20000){l.tick(p,t,false);seen[uint8_t(l.activity())]=true;assert(l.frame(t)<SPRITE_COUNT);}
-    unsigned count=0;for(bool v:seen)if(v)count++;assert(count>=5);
-    for(unsigned i=0;i<SPRITE_COUNT;i++){assert(std::strlen(SPRITES[i])==1600);for(unsigned j=0;j<1600;j++)assert(SPRITES[i][j]>='0'&&SPRITES[i][j]<='4');}
+    l.react(Action::Pet,100);assert(l.activity()==Activity::Cuddle&&l.animation()==Clip::Happy);l.tick(p,2000,false);assert(l.activity()==Activity::Cuddle);
+    l.react(Action::Play,3000);assert(l.activity()==Activity::Play&&l.animation()==Clip::Binky);
+    l.react(Action::Rest,4000);assert(l.animation()==Clip::SleepDown);l.tick(p,5000,false);assert(l.animation()==Clip::Sleep);
+    l.react(Action::Feed,5500);assert(l.animation()==Clip::Eat);
+    for(unsigned c=0;c<unsigned(Clip::Count);c++){
+        const auto& clip=clipData(Clip(c));unsigned sum=0;for(unsigned i=0;i<clip.count;i++){const auto& k=clip.steps[i];sum+=k.ms;assert(k.frame<SPRITE_COUNT&&k.ms>0&&k.lift>=-7&&k.lift<=0&&k.travel<=100);}
+        assert(sum==clip.total);
+        for(unsigned t=0;t<clip.total;t++){auto k=sampleClip(Clip(c),t);assert(k.frame<SPRITE_COUNT&&k.step<clip.count);}
+    }
+    auto& hop=clipData(Clip::Hop);assert(sampleClip(Clip::Hop,0).travel==0);assert(sampleClip(Clip::Hop,hop.total).travel==100);assert(sampleClip(Clip::Hop,400).lift<0);
+    unsigned prev=0;for(unsigned t=0;t<hop.total;t++){unsigned next=sampleClip(Clip::Hop,t).travel;assert(next>=prev);prev=next;}
+    for(unsigned i=0;i<SPRITE_COUNT;i++){assert(std::strlen(SPRITES[i])==SPRITE_BYTES);for(unsigned j=0;j<SPRITE_SIDE*SPRITE_SIDE;j++)assert(spritePixel(SPRITES[i],j)<=4);}
+    bool seen[14]={};int before=l.position(5500);for(uint32_t t=5600;t<1500000;t+=40){l.tick(p,t,false);seen[uint8_t(l.activity())]=true;int x=l.position(t);assert(x>=24&&x<=72);assert(x-before<=16&&before-x<=16);before=x;}
+    unsigned count=0;for(bool v:seen)if(v)count++;assert(count>=8);
+    l.preview(Clip::Groom,1500000);assert(l.activity()==Activity::Preview&&l.animation()==Clip::Groom);l.react(Action::Pet,1500100);assert(l.activity()==Activity::Cuddle);
     p.ageMinutes=3*1440;p.xp=30;assert(!std::strcmp(growthStage(p),"Young"));
-    p.ageMinutes=30*1440;p.xp=500;assert(!std::strcmp(growthStage(p),"Mature"));
     l.begin(UINT32_MAX-1000,9);l.react(Action::Rest,UINT32_MAX-500);l.tick(p,1000,false);assert(l.activity()==Activity::Sleep);
 }

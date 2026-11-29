@@ -18,6 +18,12 @@
 #include "SaveCodec.h"
 #include "Life.h"
 #include <time.h>
+#ifndef POCKETPAL_I2C_HZ
+#define POCKETPAL_I2C_HZ 400000UL
+#endif
+#ifndef POCKETPAL_FRAME_MS
+#define POCKETPAL_FRAME_MS 40u
+#endif
 #include <cstring>
 #include "PressInput.h"
 #ifndef POCKETPAL_FSR_SENSE
@@ -160,19 +166,49 @@ void loadPet(){
     // Keep the legacy key intact, even after a successful migration.
     dirty=true;savePet("initial");
 }
-void drawSprite(uint8_t frame,int x,int y){
+// Run-based compositing: transparent pixels leave the room intact.
+void drawSprite(uint8_t frame,int x,int y,bool flip){
     const char* pixels=SPRITES[frame%SPRITE_COUNT];
-    // Cream is lit; dark outline defines internal detail. Pink/shadow use stipple.
     for(int row=0;row<SPRITE_SIDE;row++){
-        for(int col=0;col<SPRITE_SIDE;col++){
-            char c=pixels[row*SPRITE_SIDE+col];
-            if(c=='0')continue;
-            uint8_t on=c=='2'||(c=='4'&&((row+col)&1)==0);
-            // Outline and blush are dark; cream and stippled shading are illuminated.
-            display.setDrawColor(on);display.drawPixel(x+col,y+row);
+        int col=0;
+        while(col<SPRITE_SIDE){
+            uint8_t c=spritePixel(pixels,row*SPRITE_SIDE+(flip?SPRITE_SIDE-1-col:col));
+            if(!c){++col;continue;}
+            uint8_t on=(c==2||c==4)?1:0;
+            int start=col++;
+            while(col<SPRITE_SIDE){
+                uint8_t n=spritePixel(pixels,row*SPRITE_SIDE+(flip?SPRITE_SIDE-1-col:col));
+                if(!n||((n==2||n==4)?1:0)!=on)break;
+                ++col;
+            }
+            display.setDrawColor(on);display.drawHLine(x+start,y+row,col-start);
         }
     }
     display.setDrawColor(1);
+}
+uint8_t previousBuffer[1024];
+bool displaySynced=false;
+uint32_t displayFrames=0,displayTransfers=0,displaySkipped=0,displayMicros=0,displayPeak=0;
+void flushDisplay(){
+    uint32_t start=micros();++displayFrames;
+    const uint8_t* buf=display.getBufferPtr();
+    if(!displaySynced){display.sendBuffer();memcpy(previousBuffer,buf,sizeof(previousBuffer));displaySynced=true;}
+    else{
+        uint8_t left[8],right[8];unsigned tiles=0,rows=0;
+        for(unsigned row=0;row<8;row++){
+            left[row]=16;right[row]=0;
+            for(unsigned tile=0;tile<16;tile++){
+                unsigned offset=row*128+tile*8;
+                if(memcmp(buf+offset,previousBuffer+offset,8)!=0){if(left[row]==16)left[row]=tile;right[row]=tile;}
+            }
+            if(left[row]!=16){tiles+=right[row]-left[row]+1;++rows;}
+        }
+        if(!tiles){++displaySkipped;return;}
+        if(tiles+rows*2>=112)display.sendBuffer();
+        else for(unsigned row=0;row<8;row++)if(left[row]!=16)display.updateDisplayArea(left[row],row,right[row]-left[row]+1,1);
+        memcpy(previousBuffer,buf,sizeof(previousBuffer));
+    }
+    ++displayTransfers;uint32_t us=micros()-start;displayMicros+=us;if(us>displayPeak)displayPeak=us;
 }
 void drawHabitat(uint32_t now){
     bool night=nightTime();
@@ -183,13 +219,16 @@ void drawHabitat(uint32_t now){
     display.drawFrame(9,45,9,8);display.drawVLine(13,35,10);display.drawLine(13,40,8,36);display.drawLine(13,39,18,34);
     display.drawRFrame(101,43,25,10,2);display.drawRFrame(103,39,9,5,2);display.drawHLine(112,46,12);
     int x=life.position(now);
-    drawSprite(life.frame(now),x,14);
+    MotionSample sample=life.sample(now);
+    // Contact shadow remains on floor as the bunny arcs above it.
+    if(sample.lift<0){display.drawHLine(x+11,52,18);}
+    drawSprite(sample.frame,x,14+sample.lift,life.facingLeft());
     display.setFont(u8g2_font_5x7_tr);
     const char* label=activityName(life.activity());int tx=128-display.getStrWidth(label);if(tx<0)tx=0;
     char shortName[17];std::strncpy(shortName,pet.name,sizeof(shortName));shortName[16]=0;
     while(display.getStrWidth(shortName)>tx-4&&shortName[0])shortName[std::strlen(shortName)-1]=0;
     display.drawStr(0,7,shortName);display.drawStr(tx,7,label);
-    if(life.activity()==Activity::Sleep){display.drawStr(x+29,22,"z");display.drawStr(x+35,16,"Z");}
+    if(life.animation()==Clip::Sleep){uint32_t t=life.phase(now);int dy=int(t/550);display.drawStr(x+29,22-dy,"z");display.drawStr(x+35,16-dy,"Z");}
     if(life.activity()==Activity::Cuddle){int h=x+30;display.drawBox(h,12,2,2);display.drawBox(h+3,12,2,2);display.drawBox(h,14,5,1);display.drawBox(h+1,15,3,1);display.drawPixel(h+2,16);}
     if(life.activity()==Activity::Curious)display.drawStr(x+35,15,"?");
     String ip=WiFi.status()==WL_CONNECTED?WiFi.localIP().toString():"Wi-Fi reconnecting";display.drawStr(0,63,ip.c_str());
@@ -200,22 +239,29 @@ void render(){
     else if(setupMode&&qrReady&&(manualSetupView?showQR:uint32_t(now-setupViewAt)%28000<20000)){drawSetupQR();}
     else if(setupMode){display.drawStr(0,7,"JOIN WI-FI:");display.drawStr(0,17,apName.c_str());display.drawStr(0,28,"Wi-Fi password:");display.drawStr(0,38,apPassword.c_str());display.drawStr(0,49,"Open 192.168.4.1");display.drawStr(0,60,"Web: sahoor / 1209");}
     else {drawHabitat(now);}
-    display.sendBuffer();
+    flushDisplay();
 }
 bool auth(bool mutation=false){
     if(!server.authenticate(WEB_USER,WEB_PASSWORD)){server.requestAuthentication();return false;}
     if(mutation&&server.header("X-PocketPal")!="1"){server.send(403,"application/json","{\"error\":\"header required\"}");return false;}return true;
 }
 void sendState(){
-    char json[640];uint32_t now=millis();
-    snprintf(json,sizeof(json),"{\"happiness\":%u,\"energy\":%u,\"fullness\":%u,\"bond\":%u,\"mood\":\"%s\",\"ageMinutes\":%lu,\"saveStatus\":\"%s\",\"saveGeneration\":%lu,\"name\":\"%s\",\"xp\":%lu,\"stage\":\"%s\",\"personality\":\"%s\",\"activity\":\"%s\",\"pose\":%u,\"frame\":%u,\"x\":%d,\"night\":%s,\"hour\":%d,\"zoneSet\":%s,\"presence\":\"%s\"}",unsigned(pet.happiness),unsigned(pet.energy),unsigned(pet.fullness),unsigned(pet.bond),moodName(pet.mood()),(unsigned long)pet.ageMinutes,(!prefsOK||saveFault)?"error":dirty?"pending":"saved",(unsigned long)saveGeneration,pet.name,(unsigned long)pet.xp,growthStage(pet),personality(pet),activityName(life.activity()),unsigned(activityPose(life.activity())),unsigned(life.frame(now)),life.position(now),nightTime()?"true":"false",localHour(),pet.zoneSet?"true":"false",presence);
+    char json[900];uint32_t now=millis();
+    snprintf(json,sizeof(json),"{\"happiness\":%u,\"energy\":%u,\"fullness\":%u,\"bond\":%u,\"mood\":\"%s\",\"ageMinutes\":%lu,\"saveStatus\":\"%s\",\"saveGeneration\":%lu,\"name\":\"%s\",\"xp\":%lu,\"stage\":\"%s\",\"personality\":\"%s\",\"activity\":\"%s\",\"clip\":%u,\"animationSerial\":%lu,\"phaseMs\":%lu,\"frame\":%u,\"x\":%d,\"from\":%d,\"to\":%d,\"lift\":%d,\"flip\":%s,\"night\":%s,\"hour\":%d,\"zoneSet\":%s,\"presence\":\"%s\"}",unsigned(pet.happiness),unsigned(pet.energy),unsigned(pet.fullness),unsigned(pet.bond),moodName(pet.mood()),(unsigned long)pet.ageMinutes,(!prefsOK||saveFault)?"error":dirty?"pending":"saved",(unsigned long)saveGeneration,pet.name,(unsigned long)pet.xp,growthStage(pet),personality(pet),activityName(life.activity()),unsigned(life.animation()),(unsigned long)life.animationSerial(),(unsigned long)life.phase(now),unsigned(life.frame(now)),life.position(now),life.moveFrom(),life.moveTo(),int(life.sample(now).lift),life.facingLeft()?"true":"false",nightTime()?"true":"false",localHour(),pet.zoneSet?"true":"false",presence);
     server.sendHeader("Cache-Control","no-store");server.send(200,"application/json",json);
 }
 void routes(){
     const char* headers[]={"X-PocketPal"};server.collectHeaders(headers,1);
     server.on("/",HTTP_GET,[]{if(auth()){server.sendHeader("Cache-Control","no-store");server.send_P(200,"text/html; charset=utf-8",PORTAL);}});
     server.on("/api/state",HTTP_GET,[]{if(auth())sendState();});
-    server.on("/api/art",HTTP_GET,[]{if(!auth())return;String id=server.arg("id");if(id.length()>2||!id.length()||strspn(id.c_str(),"0123456789")!=id.length()||id.toInt()>=SPRITE_COUNT){server.send(400,"text/plain","Invalid sprite");return;}server.sendHeader("Cache-Control","no-store");server.send(200,"text/plain",SPRITES[id.toInt()]);});
+    server.on("/api/animation",HTTP_GET,[]{if(!auth())return;server.sendHeader("Cache-Control","no-store");server.send(200,"application/json",ANIMATION_JSON);});
+    server.on("/api/art",HTTP_GET,[]{if(!auth())return;String id=server.arg("id");if(id.length()>3||!id.length()||strspn(id.c_str(),"0123456789")!=id.length()||id.toInt()>=SPRITE_COUNT){server.send(400,"text/plain","Invalid sprite");return;}server.sendHeader("Cache-Control","no-store");server.send(200,"text/plain",SPRITES[id.toInt()]);});
+    server.on("/api/clip",HTTP_GET,[]{if(!auth())return;String id=server.arg("id");if(id.length()>2||!id.length()||strspn(id.c_str(),"0123456789")!=id.length()||id.toInt()>=uint8_t(Clip::Count)){server.send(400,"text/plain","Invalid clip");return;}
+        const AnimClip& clip=clipData(Clip(id.toInt()));String body;if(!body.reserve(clip.count*SPRITE_BYTES+1)){server.send(503,"text/plain","Memory low");return;}
+        for(unsigned i=0;i<clip.count;i++)body+=SPRITES[clip.steps[i].frame];
+        server.sendHeader("Cache-Control","no-store");server.send(200,"text/plain",body);
+    });
+    server.on("/api/preview",HTTP_POST,[]{if(!auth(true))return;String id=server.arg("id");if(setupMode||id.length()>2||!id.length()||strspn(id.c_str(),"0123456789")!=id.length()||id.toInt()>=uint8_t(Clip::Count)){server.send(400,"application/json","{\"error\":\"invalid preview\"}");return;}life.preview(Clip(id.toInt()),millis());sendState();});
     server.on("/api/profile",HTTP_POST,[]{if(!auth(true))return;String n=server.arg("name"),z=server.arg("offset");char* tail=nullptr;long offset=strtol(z.c_str(),&tail,10);
         if(!Pet::validName(n.c_str())||!z.length()||!tail||*tail||offset< -720||offset>840){server.send(400,"application/json","{\"error\":\"invalid name or timezone\"}");return;}
         Pet old=pet;memset(pet.name,0,sizeof(pet.name));memcpy(pet.name,n.c_str(),n.length());pet.utcOffset=int16_t(offset);pet.zoneSet=true;
@@ -252,7 +298,7 @@ void setup(){
     pinMode(POCKETPAL_FSR_SENSE,INPUT_PULLUP);
     pinMode(POCKETPAL_FSR_RETURN,OUTPUT_OPEN_DRAIN);digitalWrite(POCKETPAL_FSR_RETURN,LOW);
     Serial.printf("\n[PocketPal] Boot; reset reason=%d, free heap=%lu\n",int(esp_reset_reason()),(unsigned long)ESP.getFreeHeap());
-    Serial.println("[boot] Initializing OLED");display.begin();display.setContrast(90);
+    Serial.println("[boot] Initializing OLED");display.setBusClock(POCKETPAL_I2C_HZ);display.begin();display.setContrast(90);
     Serial.println("[boot] Opening preferences");prefsOK=prefs.begin("pocketpal",false);if(prefsOK){loadPet();apPassword=prefs.getString("admin","");ssid=prefs.getString("ssid","");wifiPass=prefs.getString("wifi-pass","");}
     else {saveFault=true;Serial.println("[boot] Preferences unavailable; setup will not persist");}
     if(apPassword.length()!=16){char b[17];snprintf(b,sizeof(b),"%08lx%08lx",(unsigned long)esp_random(),(unsigned long)esp_random());apPassword=b;if(prefsOK)prefs.putString("admin",apPassword);}
@@ -267,11 +313,11 @@ void setup(){
     life.begin(millis(),esp_random());routes();lastMinute=lastSave=lastFrame=lastRetry=millis();render();
 }
 void loop(){
-    server.handleClient();uint32_t now=millis();pollFSR(now);
+    server.handleClient();uint32_t now=millis();pollFSR(now);now=millis();
     if(!clockStarted&&WiFi.status()==WL_CONNECTED){configTime(0,0,"pool.ntp.org","time.nist.gov");clockStarted=true;}
     if(uint32_t(now-presenceAt)>=12u*60u*60u*1000u){presence="Unknown";presenceAt=now;}
     life.tick(pet,now,nightTime());
-    if(uint32_t(now-lastDiagnostic)>=5000){lastDiagnostic=now;Serial.printf("[status] uptime=%lus heap=%lu mode=%d STA=%d AP=%s clients=%u IP=%s\n",(unsigned long)(now/1000),(unsigned long)ESP.getFreeHeap(),int(WiFi.getMode()),int(WiFi.status()),apReady?"ready":"off",unsigned(WiFi.softAPgetStationNum()),(setupMode?WiFi.softAPIP():WiFi.localIP()).toString().c_str());}if(restarting&&uint32_t(now-restartAt)>1000)ESP.restart();
+    if(uint32_t(now-lastDiagnostic)>=5000){lastDiagnostic=now;Serial.printf("[animation] frames=%lu transfers=%lu unchanged=%lu avg_us=%lu peak_us=%lu bus=%lu\n",(unsigned long)displayFrames,(unsigned long)displayTransfers,(unsigned long)displaySkipped,(unsigned long)(displayTransfers?displayMicros/displayTransfers:0),(unsigned long)displayPeak,(unsigned long)POCKETPAL_I2C_HZ);displayFrames=displayTransfers=displaySkipped=displayMicros=displayPeak=0;Serial.printf("[status] uptime=%lus heap=%lu mode=%d STA=%d AP=%s clients=%u IP=%s\n",(unsigned long)(now/1000),(unsigned long)ESP.getFreeHeap(),int(WiFi.getMode()),int(WiFi.status()),apReady?"ready":"off",unsigned(WiFi.softAPgetStationNum()),(setupMode?WiFi.softAPIP():WiFi.localIP()).toString().c_str());}if(restarting&&uint32_t(now-restartAt)>1000)ESP.restart();
     if(uint32_t(now-lastMinute)>=60000){lastMinute+=60000;pet.minute();dirty=true;}
     if(dirty&&uint32_t(millis()-lastSave)>=(saveFault?5000u:60000u))savePet(saveFault?"retry":"periodic");
     if(setupMode){
@@ -281,5 +327,5 @@ void loop(){
         if(uint32_t(now-disconnectedAt)>=60000){Serial.println("[wifi] Falling back to setup AP");startSetupAP();lastRetry=millis();}
         else if(uint32_t(now-lastRetry)>=15000){lastRetry=now;WiFi.reconnect();}
     }else{disconnected=false;}
-    if(uint32_t(now-lastFrame)>=83){lastFrame=now;render();}delay(2);
+    if(uint32_t(now-lastFrame)>=POCKETPAL_FRAME_MS){lastFrame=now;render();}delay(2);
 }

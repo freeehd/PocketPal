@@ -9,20 +9,20 @@ header{display:flex;align-items:center;justify-content:space-between;gap:12px;ma
 .scene{background:var(--paper);border:1px solid var(--line);border-radius:20px;overflow:hidden;box-shadow:0 4px 0 #e5d2bd}.scenehead{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;gap:8px}.eyebrow{font-size:10px;letter-spacing:1.6px;font-weight:800;color:var(--muted)}.activity{font-size:12px;font-weight:650;text-align:right}.room{position:relative;aspect-ratio:2/1;background:#efdcc5}canvas{display:block;width:100%;height:100%;image-rendering:pixelated}.caption{padding:14px 16px;display:flex;justify-content:space-between;gap:12px;align-items:center}.name{font-size:24px;font-weight:850;letter-spacing:-.8px}.sub{font-size:12px;color:var(--muted);margin-top:3px}.mood{font-size:12px;background:#f9e4df;color:#79464b;padding:7px 10px;border-radius:9px;font-weight:700;white-space:nowrap}
 .actions{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:22px 0 0}button{font:inherit;color:var(--ink);cursor:pointer;min-height:48px;border:1px solid #dfc9b5;background:var(--paper);border-radius:12px;padding:10px;font-weight:680}button:active{transform:translateY(2px)}button:disabled{opacity:.45;cursor:default}.actions button{padding:12px 4px 10px;box-shadow:0 3px 0 #dfc9b5;font-size:12px}.actions button span{display:block;font-size:25px;line-height:30px;margin-bottom:2px}.actions button[data-action=pet]{background:#f8dedb;border-color:#e5bcb7;box-shadow:0 3px 0 #e5bcb7}
 #notice{min-height:19px;font-size:12px;color:var(--muted);margin:12px 0 24px}h2{font-size:18px;letter-spacing:-.35px;margin:0 0 14px}.panel{border-top:1px solid var(--line);padding:20px 0}.traits{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:0 0 19px}.trait{background:#f1e1d0;border-radius:12px;padding:12px}.trait strong{display:block;margin-top:4px;font-size:16px}.stat{display:grid;grid-template-columns:1fr auto;gap:6px;margin:12px 0;font-size:13px}.track{grid-column:span 2;height:8px;background:#e8d7c7;border-radius:4px;overflow:hidden}.fill{height:100%;background:var(--green);width:0}.stat:first-child .fill,.stat:last-child .fill{background:#c4777e}
-.presence{display:flex;gap:8px}.presence button{flex:1;font-size:13px}.presence button[aria-pressed=true]{background:#e1e7d3;border-color:#a8b58c}.muted{color:var(--muted);font-size:12px;line-height:1.55}details{border-top:1px solid var(--line);padding:18px 0}summary{font-weight:750;cursor:pointer}label{display:block;font-size:13px;font-weight:650;margin:14px 0 6px}input{width:100%;font:inherit;padding:12px;border:1px solid #dfc9b5;border-radius:10px;background:var(--paper);color:var(--ink)}form button{margin-top:12px;width:100%;background:#e5ead6}button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #91634f;outline-offset:3px}footer{font-size:11px;color:var(--muted);margin-top:15px} @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+.presence{display:flex;gap:8px}.presence button{flex:1;font-size:13px}.presence button[aria-pressed=true]{background:#e1e7d3;border-color:#a8b58c}.muted{color:var(--muted);font-size:12px;line-height:1.55}details{border-top:1px solid var(--line);padding:18px 0}summary{font-weight:750;cursor:pointer}label{display:block;font-size:13px;font-weight:650;margin:14px 0 6px}input{width:100%;font:inherit;padding:12px;border:1px solid #dfc9b5;border-radius:10px;background:var(--paper);color:var(--ink)}form button{margin-top:12px;width:100%;background:#e5ead6}select{width:100%;font:inherit;padding:12px;border:1px solid #dfc9b5;border-radius:10px;background:var(--paper);color:var(--ink)}#preview{width:100%;margin-top:10px}button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #91634f;outline-offset:3px}footer{font-size:11px;color:var(--muted);margin-top:15px} @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style></head><body><main>
 <header><div class="brand">pocketpal<b>.</b></div><div id="status" class="status" role="status">Connecting...</div></header>
 <section class="scene" aria-label="Rabbit habitat"><div class="scenehead"><div class="eyebrow">THE BURROW</div><div class="activity" id="activity">Waiting for Mochi</div></div><div class="room"><canvas id="room" width="128" height="64" role="img" aria-label="Pixel art rabbit in its habitat"></canvas></div><div class="caption"><div><div class="name" id="petname">Mochi</div><div class="sub" id="growth">A little companion</div></div><span class="mood" id="mood">--</span></div></section>
 <div class="actions"><button data-action="feed"><span aria-hidden="true">&#129365;</span>Feed</button><button data-action="pet"><span aria-hidden="true">&#9825;</span>Pet</button><button data-action="play"><span aria-hidden="true">&#9734;</span>Play</button><button data-action="rest"><span aria-hidden="true">&#9790;</span>Rest</button></div><p id="notice" role="status">Your rabbit lives here, even while you're away.</p>
 <section class="panel"><h2>A little life</h2><div class="traits"><div class="trait"><span class="eyebrow">PERSONALITY</span><strong id="personality">--</strong></div><div class="trait"><span class="eyebrow">EXPERIENCE</span><strong id="xp">-- XP</strong></div></div><div id="stats"></div></section>
 <section class="panel"><h2>Are you home?</h2><div class="presence"><button data-presence="home" aria-pressed="false">I'm home</button><button data-presence="away" aria-pressed="false">I'm away</button></div><p class="muted" id="presence">Presence is manual; PocketPal cannot detect your iPhone automatically.</p></section>
-<details><summary>Rabbit &amp; time settings</summary><form id="profile"><label for="name">Rabbit name</label><input id="name" maxlength="16" pattern="[A-Za-z0-9 -]{1,16}" required value="Mochi"><p class="muted">Save to set the device to your phone's current timezone offset. Network time must be available for the day/night cycle.</p><button>Save profile &amp; local time</button></form></details>
+<details><summary>Animation studio</summary><p class="muted">Preview every animation on the actual OLED without changing pet statistics. Normal life resumes automatically.</p><label for="clipSelect">Motion clip</label><select id="clipSelect" aria-label="Motion clip"></select><button id="preview" type="button">Preview on PocketPal</button></details><details><summary>Rabbit &amp; time settings</summary><form id="profile"><label for="name">Rabbit name</label><input id="name" maxlength="16" pattern="[A-Za-z0-9 -]{1,16}" required value="Mochi"><p class="muted">Save to set the device to your phone's current timezone offset. Network time must be available for the day/night cycle.</p><button>Save profile &amp; local time</button></form></details>
 <details><summary>Wi-Fi settings</summary><p class="muted">Only configure on a trusted local network. Credentials stay on your device.</p><form id="wifi"><label for="ssid">Network name (2.4 GHz)</label><input id="ssid" maxlength="32" required><label for="password">Network password</label><input id="password" type="password" maxlength="63" autocomplete="off"><button>Save &amp; reconnect</button></form></details>
 <footer>PocketPal / Living companion preview · No app or cloud required.</footer></main>
 <script>
 const $=id=>document.getElementById(id),ctx=$('room').getContext('2d'),palette=['','#4b3028','#fff3df','#ec9299','#eac8af'];
 const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches,statNames={happiness:'Happiness',energy:'Energy',fullness:'Fullness',bond:'Friendship'},bars={},sprites=new Map(),loading=new Set();
-let state=null,busy=false,online=false,poseAt=0;
+let state=null,busy=false,online=false,poseAt=0,manifest=null,lastImage=null;const clipCache=new Map(),clipLoading=new Set();
 for(const [key,name] of Object.entries(statNames)){const el=document.createElement('div');el.className='stat';el.innerHTML='<span></span><span></span><div class="track" role="presentation"><div class="fill"></div></div>';el.children[0].textContent=name;$('stats').append(el);bars[key]=el}
 function rect(x,y,w,h,c){ctx.fillStyle=c;ctx.fillRect(x,y,w,h)}
 function drawRoom(night){
@@ -33,25 +33,40 @@ function drawRoom(night){
     rect(7,42,13,8,'#925e51');rect(9,42,9,6,'#c9856e');rect(13,30,2,12,'#637951');rect(9,32,5,3,'#91a66b');rect(15,28,6,4,'#91a66b');
     rect(99,42,27,8,'#805f57');rect(101,43,23,5,'#bd9290');rect(100,39,10,5,'#fff1d9');rect(111,43,2,5,'#e7b4ae');
 }
-async function getSprite(id){if(sprites.has(id)||loading.has(id))return;loading.add(id);try{const res=await fetch('/api/art?id='+id);if(!res.ok)throw Error();const v=await res.text();if(/^[0-4]{1600}$/.test(v))sprites.set(id,v)}catch(e){}finally{loading.delete(id)}}
+async function loadManifest(){
+    if(manifest)return;
+    const r=await fetch('/api/animation',{cache:'no-store'});if(!r.ok)throw Error('Animation data unavailable');
+    manifest=await r.json();const sel=$('clipSelect');sel.replaceChildren();
+    manifest.forEach((c,i)=>{const o=document.createElement('option');o.value=i;o.textContent=c.name;sel.append(o)});
+}
+async function loadClip(id){
+    if(!manifest||!manifest[id]||clipCache.has(id)||clipLoading.has(id))return;
+    clipLoading.add(id);
+    try{const r=await fetch('/api/clip?id='+id,{cache:'no-store'});if(!r.ok)throw Error();const data=await r.text(),count=manifest[id].steps.length;if(data.length!==count*800||!/^[A-Y]+$/.test(data))throw Error();clipCache.set(id,Array.from({length:count},(_,i)=>data.slice(i*800,(i+1)*800)))}
+    catch(e){}finally{clipLoading.delete(id)}
+}
+function sampleClip(c,ms){let t=Math.min(Math.max(0,ms),c.total-1);for(let i=0;i<c.steps.length;i++){const k=c.steps[i];if(t<k[1]){const next=c.steps[i+1],travel=k[3]+(next?Math.trunc((next[3]-k[3])*t/k[1]):0);return {i,lift:k[2],travel}}t-=k[1]}return {i:c.steps.length-1,lift:0,travel:100}}
 function draw(){
     drawRoom(state&&state.night);if(!state)return;
-    let frame=state.frame;
-    if(!reduced&&state.pose!==0)frame=state.pose*2+Math.floor((Date.now()-poseAt)/(state.pose===3?230:600))%2;
-    let pixels=sprites.get(frame)||sprites.get(state.frame);if(!pixels)return;
-    let x=state.x,y=10;
-    if(!reduced&&state.pose===3)x+=Math.round(Math.sin((Date.now()-poseAt)/380)*3);
-    x=Math.max(30,Math.min(72,x));
-    for(let j=0;j<40;j++)for(let i=0;i<40;i++){let c=+pixels[j*40+i];if(c)rect(x+i,y+j,1,1,palette[c])}
-    if(state.pose===2){const h=x+31;rect(h,8,2,2,'#d27885');rect(h+3,8,2,2,'#d27885');rect(h,10,5,1,'#d27885');rect(h+1,11,3,1,'#d27885');rect(h+2,12,1,1,'#d27885')}
-    if(state.pose===4){ctx.fillStyle='#795b75';ctx.font='7px monospace';ctx.fillText('z Z',x+27,15)}
+    const c=manifest&&manifest[state.clip],art=clipCache.get(state.clip);
+    if(c&&art){
+        const t=state.phaseMs+(!reduced&&online?performance.now()-poseAt:0),k=sampleClip(c,t);
+        const x=state.from+Math.trunc((state.to-state.from)*k.travel/100);
+        lastImage={pixels:art[k.i],x,y:12+k.lift,flip:state.flip,lift:k.lift};
+    }
+    if(!lastImage)return;
+    const {pixels,x,y,flip,lift}=lastImage;
+    if(lift<0)rect(x+11,50,18,1,'#a88779');
+    for(let j=0;j<40;j++)for(let i=0;i<40;i++){const index=j*40+(flip?39-i:i),v=pixels.charCodeAt(index>>1)-65,c=index%2?v%5:Math.floor(v/5);if(c)rect(x+i,y+j,1,1,palette[c])}
+    if(state.activity==='Feeling loved'){const h=x+31;rect(h,8,2,2,'#d27885');rect(h+3,8,2,2,'#d27885');rect(h,10,5,1,'#d27885');rect(h+1,11,3,1,'#d27885');rect(h+2,12,1,1,'#d27885')}
+    if(state.activity==='Sleeping'){ctx.fillStyle='#795b75';ctx.font='7px monospace';ctx.fillText('z Z',x+27,15)}
 }
 async function api(path,body){
     const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),8000);
     try{const res=await fetch(path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/x-www-form-urlencoded','X-PocketPal':'1'}:{},body:body?new URLSearchParams(body):undefined,cache:'no-store',signal:controller.signal});if(!res.ok)throw Error('Device returned '+res.status);return await res.json()}finally{clearTimeout(timeout)}
 }
 function show(s){
-    if(!state||s.pose!==state.pose)poseAt=Date.now();
+    poseAt=performance.now();
     const first=!state;state=s;online=true;
     $('status').classList.toggle('error',s.saveStatus==='error');$('status').textContent=s.saveStatus==='error'?'Save failed':s.saveStatus==='pending'?'Connected / saving':'Connected / saved';
     $('petname').textContent=s.name;$('activity').textContent=s.activity;$('mood').textContent=s.mood;
@@ -60,7 +75,7 @@ function show(s){
     for(const [key,el] of Object.entries(bars)){el.children[1].textContent=s[key]+'%';el.querySelector('.fill').style.width=s[key]+'%'}
     $('presence').textContent='Last reported: '+s.presence+'. Manual signal; expires after 12 hours or restart.';
     for(const b of document.querySelectorAll('[data-presence]'))b.setAttribute('aria-pressed',String(s.presence.toLowerCase()===b.dataset.presence));
-    getSprite(s.frame);getSprite(s.pose*2);getSprite(s.pose*2+1);
+    if(manifest)loadClip(s.clip);else loadManifest().then(()=>loadClip(s.clip)).catch(()=>{});
     if(!s.zoneSet)$('notice').textContent='Save your profile to enable the local day/night cycle.';
 }
 function offline(){online=false;$('status').classList.add('error');$('status').textContent='Disconnected'}
@@ -75,5 +90,7 @@ async function mutate(path,body,message){
 for(const b of buttons)b.addEventListener('click',()=>b.dataset.action?mutate('/api/action',{action:b.dataset.action},'A little moment together.'):mutate('/api/presence',{state:b.dataset.presence},'Presence updated.'));
 $('profile').addEventListener('submit',e=>{e.preventDefault();mutate('/api/profile',{name:$('name').value,offset:String(-new Date().getTimezoneOffset())},'Profile saved. Timezone updated.')});
 $('wifi').addEventListener('submit',async e=>{e.preventDefault();if(busy)return;busy=true;const b=e.target.querySelector('button');b.disabled=true;try{await api('/api/wifi',{ssid:$('ssid').value,password:$('password').value});$('password').value='';$('notice').textContent='Reconnecting. Join your home network and open the OLED address.';offline()}catch(e){$('notice').textContent='Could not save Wi-Fi.';b.disabled=false}finally{busy=false}});
-draw();refresh();setInterval(refresh,2000);setInterval(draw,reduced?1000:125);
+$('preview').addEventListener('click',()=>mutate('/api/preview',{id:$('clipSelect').value},'Preview playing on the OLED.'));
+let lastDraw=0;function animate(t){if(t-lastDraw>=(reduced?500:40)){lastDraw=t;draw()}requestAnimationFrame(animate)}
+draw();refresh();setInterval(refresh,850);requestAnimationFrame(animate);
 </script></body></html>)HTML";

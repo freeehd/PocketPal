@@ -2,6 +2,10 @@
 
 A standalone cozy rabbit companion for ESP32-C3 Super Mini and SH1106 128×64 OLED, controlled through an iPhone's browser. No native app, PC daemon or mandatory cloud.
 
+## Motion Studio
+
+20 timed animation clips with 81 unique sprite frames, a preview selector in Safari, and optimized OLED partial updates. See [animation research and validation](docs/ANIMATION.md).
+
 ## Phase 2 preview — A living companion
 
 Approved design: cream and pink floppy-tipped rabbit with dark dot eyes, tiny nose, rounded body and paws. Twenty 40×40 frames across ten poses share palette data between OLED and Safari. Autonomous activities, growth (powered-on age plus XP), four early personality tendencies, rename, local day/night via NTP and browser timezone, explicit home/away signals. No passive iPhone detection. Garden and reading are visual activities, not full inventory or garden systems. Full V1 features remain planned. Saves migrate from v2 to v3 with the old keys retained; normal upload only, never erase flash.
