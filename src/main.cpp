@@ -17,6 +17,7 @@
 #include "Pet.h"
 #include "SaveCodec.h"
 #include "Life.h"
+#include "SpriteBlitter.h"
 #include <time.h>
 #ifndef POCKETPAL_I2C_HZ
 #define POCKETPAL_I2C_HZ 400000UL
@@ -169,33 +170,9 @@ void loadPet(){
     dirty=true;savePet("initial");
 }
 // Run-based compositing: transparent pixels leave the room intact.
-// SH1106/U8g2 full-buffer memory: 128 columns per 8-pixel page.
-// Build a coverage mask and lit mask once per distinct sprite, then blit 200 bytes.
-uint8_t spriteMask[5][40],spriteInk[5][40];
-int cachedSprite=-1;
-void cacheSprite(uint8_t frame){
-    if(cachedSprite==frame)return;
-    cachedSprite=frame;memset(spriteMask,0,sizeof(spriteMask));memset(spriteInk,0,sizeof(spriteInk));
-    const char* art=SPRITES[frame%SPRITE_COUNT];
-    for(int y=0;y<40;y++)for(int x=0;x<40;x++){
-        if(!spritePixel(art,y*40+x))continue;
-        uint8_t bit=uint8_t(1u<<(y&7));spriteMask[y>>3][x]|=bit;
-        if(spriteLit(art,x,y))spriteInk[y>>3][x]|=bit;
-    }
-}
-void mergePage(uint8_t* buf,int page,int x,uint8_t mask,uint8_t ink){
-    if(page<0||page>=8||x<0||x>=128||!mask)return;
-    uint8_t& b=buf[page*128+x];b=uint8_t((b&~mask)|(ink&mask));
-}
+SpriteBlitter spriteBlitter;
 void drawSprite(uint8_t frame,int x,int y,bool flip){
-    cacheSprite(frame);uint8_t* buf=display.getBufferPtr();
-    int page=y/8,shift=y%8;if(shift<0){shift+=8;--page;}
-    for(int row=0;row<5;row++)for(int col=0;col<40;col++){
-        const int src=flip?39-col:col;
-        uint16_t mask=uint16_t(spriteMask[row][src])<<shift,ink=uint16_t(spriteInk[row][src])<<shift;
-        mergePage(buf,page+row,x+col,uint8_t(mask),uint8_t(ink));
-        if(shift)mergePage(buf,page+row+1,x+col,uint8_t(mask>>8),uint8_t(ink>>8));
-    }
+    spriteBlitter.draw(display.getBufferPtr(),frame,x,y,flip);
 }
 uint8_t previousBuffer[1024];
 bool displaySynced=false;
