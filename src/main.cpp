@@ -20,7 +20,8 @@ WebServer server(80);
 Preferences prefs;
 Pet pet;
 String admin, ssid, wifiPass, apName;
-bool setupMode=false, dirty=false, restarting=false, prefsOK=false, acted=false;
+bool setupMode=false, apReady=false, dirty=false, restarting=false, prefsOK=false, acted=false;
+uint32_t disconnectedAt=0; bool disconnected=false;
 uint32_t lastFrame=0,lastMinute=0,lastSave=0,lastAction=0,restartAt=0,lastRetry=0;
 uint32_t reactionAt=0; Action reaction=Action::Pet; bool reacting=false;
 struct Save { uint32_t magic=0x50504C31; Pet data; };
@@ -34,7 +35,8 @@ void drawRabbit(int x,int y,bool blink){
 }
 void render(){
     display.clearBuffer(); display.setFont(u8g2_font_5x7_tr); uint32_t now=millis();
-    if(setupMode){display.drawStr(0,7,"JOIN WI-FI:");display.drawStr(0,17,apName.c_str());display.drawStr(0,28,"Password / admin:");display.drawStr(0,38,admin.c_str());display.drawStr(0,49,"Open 192.168.4.1");display.drawStr(0,60,"Login: admin");}
+    if(setupMode&&!apReady){display.drawStr(0,10,"WI-FI AP FAILED");display.drawStr(0,24,"Retrying setup...");display.drawStr(0,38,"Check serial log");}
+    else if(setupMode){display.drawStr(0,7,"JOIN WI-FI:");display.drawStr(0,17,apName.c_str());display.drawStr(0,28,"Password / admin:");display.drawStr(0,38,admin.c_str());display.drawStr(0,49,"Open 192.168.4.1");display.drawStr(0,60,"Login: admin");}
     else {
         display.drawFrame(6,8,31,23);display.drawVLine(21,8,23);display.drawHLine(6,19,31);display.drawCircle(29,14,3);
         display.drawHLine(0,52,128);display.drawFrame(98,36,24,16);display.drawVLine(110,36,16);display.drawFrame(9,44,11,8);display.drawVLine(14,30,14);display.drawLine(14,36,8,31);display.drawLine(14,34,21,28);
@@ -62,18 +64,47 @@ void routes(){
     server.on("/api/wifi",HTTP_POST,[]{if(!auth(true))return;if(!prefsOK){server.send(503,"application/json","{\"error\":\"storage unavailable\"}");return;}String s=server.arg("ssid"),p=server.arg("password");if(s.length()<1||s.length()>32||p.length()>63||(p.length()>0&&p.length()<8)){server.send(400,"application/json","{\"error\":\"invalid wifi\"}");return;}if(prefs.putString("wifi-pass",p)!=p.length()||prefs.putString("ssid",s)!=s.length()){server.send(500,"application/json","{\"error\":\"save failed\"}");return;}if(dirty)savePet();server.send(200,"application/json","{\"ok\":true}");restarting=true;restartAt=millis();});
     server.onNotFound([]{server.send(404,"text/plain","Not found");});server.begin();
 }
+// Start a visible, password-protected recovery AP. Never report success until the driver does.
+bool startSetupAP(){
+    setupMode=true; apReady=false;
+    Serial.println("[wifi] Starting setup access point");
+    WiFi.mode(WIFI_OFF); delay(150);
+    if(!WiFi.mode(WIFI_AP)){Serial.println("[wifi] AP mode failed");return false;}
+    delay(150);
+    IPAddress ip(192,168,4,1), mask(255,255,255,0);
+    if(!WiFi.softAPConfig(ip,ip,mask)){Serial.println("[wifi] AP IP configuration failed");return false;}
+    if(!WiFi.softAP(apName.c_str(),admin.c_str(),1,0,2)){Serial.println("[wifi] softAP failed");return false;}
+    apReady=true;
+    Serial.printf("[wifi] AP ready: %s, IP %s, channel 1\n",apName.c_str(),WiFi.softAPIP().toString().c_str());
+    return true;
+}
 void setup(){
-    Serial.begin(115200);display.begin();display.setContrast(90);prefsOK=prefs.begin("pocketpal",false);if(prefsOK){loadPet();admin=prefs.getString("admin","");ssid=prefs.getString("ssid","");wifiPass=prefs.getString("wifi-pass","");}
+    Serial.begin(115200);delay(750);
+    Serial.printf("\n[PocketPal] Boot; reset reason=%d, free heap=%lu\n",int(esp_reset_reason()),(unsigned long)ESP.getFreeHeap());
+    Serial.println("[boot] Initializing OLED");display.begin();display.setContrast(90);
+    Serial.println("[boot] Opening preferences");prefsOK=prefs.begin("pocketpal",false);if(prefsOK){loadPet();admin=prefs.getString("admin","");ssid=prefs.getString("ssid","");wifiPass=prefs.getString("wifi-pass","");}
+    else Serial.println("[boot] Preferences unavailable; setup will not persist");
     if(admin.length()!=16){char b[17];snprintf(b,sizeof(b),"%08lx%08lx",(unsigned long)esp_random(),(unsigned long)esp_random());admin=b;if(prefsOK)prefs.putString("admin",admin);}
     char name[24];snprintf(name,sizeof(name),"PocketPal-%04X",unsigned(ESP.getEfuseMac()&0xffff));apName=name;
-    if(ssid.length()){WiFi.mode(WIFI_STA);WiFi.begin(ssid.c_str(),wifiPass.c_str());uint32_t start=millis();while(WiFi.status()!=WL_CONNECTED&&uint32_t(millis()-start)<15000){display.clearBuffer();display.setFont(u8g2_font_5x7_tr);display.drawStr(0,20,"Connecting Wi-Fi...");display.sendBuffer();delay(250);}}
-    if(WiFi.status()!=WL_CONNECTED){setupMode=true;WiFi.disconnect();WiFi.mode(WIFI_AP);WiFi.softAP(apName.c_str(),admin.c_str());Serial.println("Setup mode: see OLED for credentials");}else{MDNS.begin("pocketpal");MDNS.addService("http","tcp",80);Serial.println(WiFi.localIP());}
+    WiFi.persistent(false);
+    if(ssid.length()){
+        Serial.println("[wifi] Saved network found; trying station mode");
+        WiFi.mode(WIFI_STA);WiFi.begin(ssid.c_str(),wifiPass.c_str());uint32_t start=millis();while(WiFi.status()!=WL_CONNECTED&&uint32_t(millis()-start)<15000){display.clearBuffer();display.setFont(u8g2_font_5x7_tr);display.drawStr(0,20,"Connecting Wi-Fi...");display.sendBuffer();delay(250);}
+    }
+    if(WiFi.status()!=WL_CONNECTED){Serial.printf("[wifi] No station connection; status=%d\n",int(WiFi.status()));startSetupAP();}
+    else{MDNS.begin("pocketpal");MDNS.addService("http","tcp",80);Serial.printf("[wifi] Home Wi-Fi connected: %s (setup AP off)\n",WiFi.localIP().toString().c_str());}
     routes();lastMinute=lastSave=lastFrame=lastRetry=millis();render();
 }
 void loop(){
     server.handleClient();uint32_t now=millis();if(restarting&&uint32_t(now-restartAt)>1000)ESP.restart();
     if(uint32_t(now-lastMinute)>=60000){lastMinute+=60000;pet.minute();dirty=true;}
     if(dirty&&uint32_t(now-lastSave)>=60000){lastSave=now;savePet();}
-    if(!setupMode&&WiFi.status()!=WL_CONNECTED&&uint32_t(now-lastRetry)>=30000){lastRetry=now;WiFi.reconnect();}
+    if(setupMode){
+        if(!apReady&&uint32_t(now-lastRetry)>=10000){startSetupAP();lastRetry=millis();}
+    }else if(WiFi.status()!=WL_CONNECTED){
+        if(!disconnected){disconnected=true;disconnectedAt=now;Serial.println("[wifi] Station disconnected");}
+        if(uint32_t(now-disconnectedAt)>=60000){Serial.println("[wifi] Falling back to setup AP");startSetupAP();lastRetry=millis();}
+        else if(uint32_t(now-lastRetry)>=15000){lastRetry=now;WiFi.reconnect();}
+    }else{disconnected=false;}
     if(uint32_t(now-lastFrame)>=125){lastFrame=now;render();}delay(2);
 }
