@@ -8,9 +8,29 @@ function build(poses){
  function mirror(a){return a.map((_,i)=>a[Math.floor(i/40)*40+39-i%40]);}
  // Preserve contact baseline (row 38); only stretch upper body by 1-2 pixels.
  function height(a,delta){if(!delta)return a.slice();let top=0;while(top<38&&!a.slice(top*40,top*40+40).some(Boolean))top++;const old=39-top,nh=old+delta,nt=39-nh,b=Array(1600).fill(0);for(let y=nt;y<39;y++){let sy=top+Math.min(old-1,Math.floor((y-nt)*old/nh));for(let x=0;x<40;x++)b[y*40+x]=a[sy*40+x];}return b;}
+ // Localized displacement of original pixels, never a new anatomy rig.
+ // Warp is inverse sampled; paws and bottom contact remain fixed.
+ function soft(a,dx,dy,region){
+   let b=a.slice();
+   const range=region==="earL"?[0,0,20,24]:region==="earR"?[20,0,40,24]:[0,0,40,38];
+   const [l,t,r,bottom]=range;
+   for(let y=t;y<bottom;y++)for(let x=l;x<r;x++){
+     const w=Math.max(0,Math.min(1,(bottom-1-y)/8));
+     const sx=x-Math.round(dx*w),sy=y-Math.round(dy*w);
+     b[y*40+x]=sx>=l&&sx<r&&sy>=t&&sy<bottom?a[sy*40+sx]:0;
+   }return b;
+ }
+ // A breathing pose moves the upper silhouette but not the face or feet.
+ function breathe(a,level,rest=false){
+   const b=a.slice(),cut=rest?30:23;
+   for(let y=0;y<cut;y++)for(let x=0;x<40;x++){
+     const dy=Math.round(level*Math.max(0,(cut-1-y)/(rest?10:12)));
+     b[y*40+x]=y+dy<cut?a[(y+dy)*40+x]:a[y*40+x];
+   }return b;
+ }
  function lean(a,d){const b=Array(1600).fill(0);for(let y=0;y<40;y++){const dx=y<30?Math.round(d*(30-y)/20):0;for(let x=0;x<40;x++)if(a[y*40+x])put(b,x+dx,y,a[y*40+x]);}return b;}
  function expression(a,kind){ // front idle eye coordinates, deliberately minimal.
-   for(const x of [15,23]){rect(a,x-1,24,4,3,2);if(kind==="blink")rect(a,x-1,25,3,1,1);else if(kind==="half")rect(a,x,25,2,1,1);else if(kind==="wide")rect(a,x,23,2,3,1);else rect(a,x,24,2,2,1);}
+   for(const x of [15,22]){rect(a,x,24,2,2,2);if(kind==="blink")rect(a,x,25,2,1,1);else if(kind==="half")rect(a,x,25,2,1,1);else if(kind==="wide")rect(a,x,23,2,3,1);else rect(a,x,24,2,2,1);}
    return a;
  }
  function prop(a,kind,p=0){ // pixel props, not character anatomy
@@ -26,7 +46,9 @@ function build(poses){
  function frame(key){
    const [name,...mods]=key.split(":");let a=copy(name);
    for(const m of mods){
-    if(m==="up")a=height(a,1);else if(m==="up2")a=height(a,2);else if(m==="down")a=height(a,-1);else if(m==="down2")a=height(a,-2);
+    if(m==="breath")a=breathe(a,1,name==="sleep"||name==="loaf");else if(m==="breath2")a=breathe(a,2,name==="sleep"||name==="loaf");
+    else if(m==="earL")a=soft(a,0,1,"earL");else if(m==="earL2")a=soft(a,-1,2,"earL");else if(m==="earR")a=soft(a,0,1,"earR");else if(m==="earR2")a=soft(a,1,2,"earR");
+    else if(m==="up")a=height(a,1);else if(m==="up2")a=height(a,2);else if(m==="down")a=height(a,-1);else if(m==="down2")a=height(a,-2);
     else if(m==="left")a=lean(a,-1);else if(m==="right")a=lean(a,1);else if(m==="flip")a=mirror(a);
     else if(["blink","half","wide","open"].includes(m))a=expression(a,m);
     else if(m.startsWith("book"))a=prop(a,"book",Number(m.slice(4))||0);
@@ -40,16 +62,16 @@ function build(poses){
  // Each entry: source pose with local pixel edit, hold ms, vertical lift, horizontal travel.
  // Rest poses have their own artwork. Hop keys are independent reference poses.
  const specs=[
- ["Idle","Breathing",[["idle",1600],["idle:up",300],["idle:up2",360],["idle:up",300],["idle",1100]]],
+ ["Idle","Breathing",[["idle",900],["idle:breath",330],["idle:breath2",450],["idle:breath",380],["idle",950]]],
  ["Blink","Blink",[["idle",140],["idle:half",65],["idle:blink",100],["idle:half",65],["idle",180]]],
- ["Ear","Ear twitch",[["idle",180],["idle:left",90],["curious",120],["idle:right",90],["idle",200]]],
+ ["Ear","Ear twitch",[["idle",180],["idle:earL",65],["idle:earL2",85],["idle:earL",70],["idle:earR",65],["idle:earR2",85],["idle:earR",70],["idle",220]]],
  ["Sniff","Sniffing",[["idle",200],["idle:sniff",110],["idle:sniff:down",100],["idle:sniff",110],["idle",200]]],
  ["Curious","Curious",[["idle",180],["idle:right",130],["curious",550],["curious:left",180],["idle",240]]],
  ["Happy","Happy",[["idle",110],["happy:down",100],["happy",160,-1],["happy:up",140,-2],["happy:down",120],["happy",500],["idle",220]]],
- ["Hop","Hop",[["crouch",130],["crouch:down",85],["air:up",65,-2,8],["air:up2",55,-5,27],["air",65,-7,49],["air:down",65,-5,72],["air:down2",65,-2,93],["land:down",90,0,100],["land",120,0,100],["crouch",120,0,100]]],
- ["SleepDown","Settling down",[["idle:half",240],["idle:blink:down2",160],["crouch:down",180],["loaf:down",200],["sleep",400]]],
- ["Sleep","Sleeping",[["sleep",900],["sleep:up",440],["sleep:up2",600],["sleep:up",440],["sleep",900]]],
- ["Wake","Waking",[["sleep",220],["sleep:up",180],["loaf",220],["crouch",160],["idle:half",160],["idle",300]]],
+ ["Hop","Hop",[["crouch",120],["crouch:down",65],["crouch:down2:earL",45],["air:up:earR",45,-1,3],["air:up2:earR",45,-4,16],["air:earR2",55,-6,32],["air",60,-7,50],["air:earL",55,-6,68],["air:down:earL",45,-4,83],["air:down2",45,-1,96],["land:down2:earL",50,0,100],["land:down:earR",65,0,100],["land",80,0,100],["crouch",85,0,100]]],
+ ["SleepDown","Settling down",[["idle:half",180],["idle:blink:down",100],["idle:blink:down2",120],["crouch",110],["crouch:down",100],["loaf",150],["loaf:down",160],["sleep",360]]],
+ ["Sleep","Sleeping",[["sleep",850],["sleep:breath",400],["sleep:breath2",550],["sleep:breath",430],["sleep",850]]],
+ ["Wake","Waking",[["sleep",180],["sleep:breath",140],["loaf:down",140],["loaf",160],["crouch:down",100],["crouch",110],["idle:half:down",100],["idle:half",140],["idle",240]]],
  ["Eat","Eating",[["eat",220],["eat:chew",120],["eat:down",130],["eat:chew",120],["eat:up",150],["eat",420]]],
  ["Groom","Grooming",[["idle",180],["groom",220],["groom:left",140],["groom",140],["groom:right",140],["groom",220],["idle",260]]],
  ["Read","Reading",[["idle:book",700],["idle:half:book",260],["idle:book1",190],["idle:book2",160],["idle:book",700]]],
@@ -57,8 +79,8 @@ function build(poses){
  ["Stretch","Stretching",[["idle:half",160],["crouch",130],["hero",320],["hero:down",220],["idle",300]]],
  ["Yawn","Yawning",[["idle:half",160],["idle:blink:yawn",220],["idle:blink:yawn:up",340],["idle:half",180],["idle",300]]],
  ["Wave","Waving",[["idle",180],["happy",140],["groom:flip",120],["happy",120],["groom:flip:right",120],["happy",250],["idle",220]]],
- ["Binky","Playful binky",[["idle",140],["crouch:down",100],["air:up",65,-2],["air:left",65,-5],["air:right",75,-7],["air:down",70,-4],["land:down",90],["land",140],["happy",300]]],
- ["Loaf","Loafing",[["loaf",1400],["loaf:up",480],["loaf:up2",540],["loaf:up",480],["loaf",1000]]],
+ ["Binky","Playful binky",[["idle",140],["crouch",70],["crouch:down2",65],["air:up:earR",45,-1],["air:left:earR",50,-4],["air:left",60,-6],["air:right",65,-7],["air:right:earL",55,-5],["air:down",50,-2],["land:down2",60],["land:down",75],["land",100],["happy",300]]],
+ ["Loaf","Loafing",[["loaf",950],["loaf:breath",420],["loaf:breath2",540],["loaf:breath",420],["loaf",900]]],
  ["Look","Looking around",[["idle",260],["curious",300],["side:flip",330],["back",250],["side",330],["idle",220]]],
  ["Surprise","Surprised",[["idle",180],["idle:wide:up",120,-1],["air",150,-2],["idle:wide",400],["idle",240]]],
  ["Shy","Shy",[["idle",180],["idle:half",160],["groom",400],["groom:left",250],["idle",220]]],
@@ -69,7 +91,23 @@ function build(poses){
  ["Listen","Listening",[["idle",200],["idle:right",160],["curious",650],["curious:left",180],["idle",260]]],
  ["Tail","Tail wiggle",[["side",200],["back",180],["back:left",120],["back:right",120],["back:left",120],["back",180],["side",200]]],
  ["Peek","Peekaboo",[["idle:blink:down",240],["idle:half",120],["idle:wide:up",120],["happy",420],["idle",200]]],
- ["Flop","Cozy flop",[["idle:half",220],["crouch",160],["loaf",220],["sleep:up",180],["sleep",700]]]
+ ["Flop","Cozy flop",[["idle:half",220],["crouch",160],["loaf",220],["sleep:breath",180],["sleep",700]]],
+ ["DoubleBlink","Double blink",[["idle",190],["idle:half",50],["idle:blink",70],["idle:half",50],["idle",130],["idle:half",50],["idle:blink",70],["idle",260]]],
+ ["EarLeft","Left ear perk",[["idle",180],["idle:earL",100],["idle:earL2",220],["idle:earL",100],["idle",240]]],
+ ["EarRight","Right ear perk",[["idle",180],["idle:earR",100],["idle:earR2",220],["idle:earR",100],["idle",240]]],
+ ["Dream","Dreaming",[["sleep",600],["sleep:breath",420],["sleep:earL",150],["sleep:breath2",380],["sleep:earR",160],["sleep",650]]],
+ ["Drowse","Drowsy",[["idle",220],["idle:half",350],["idle:blink",180],["idle:half:down",180],["idle:half",350],["idle",200]]],
+ ["Nuzzle","Nuzzling",[["idle",180],["happy:left",140],["happy:left:down",160],["happy:down",120],["happy:right:down",160],["happy:right",140],["happy",300]]],
+ ["TinyHop","Tiny hop",[["idle",160],["crouch:down",95],["air:up",55,-1],["air:earL",70,-3],["air:earR",60,-2],["land:down",80],["land",120],["idle",250]]],
+ ["HappySway","Happy sway",[["happy",180],["happy:left",140],["happy:left:earR",160],["happy",130],["happy:right",140],["happy:right:earL",160],["happy",280]]],
+ ["WatchWindow","Watching the window",[["side",500],["side:earR",160],["side:earR2",240],["side:earR",160],["side",600],["side:breath",400]]],
+ ["BackGlance","Looking back",[["back",300],["back:earL",150],["side",350],["curious",300],["side",220],["back",320]]],
+ ["SnackPause","Snack break",[["eat",300],["eat:chew",120],["eat:down",140],["eat",450],["eat:chew",120],["eat:breath",250],["eat",350]]],
+ ["PawWash","Paw washing",[["groom",200],["groom:down",110],["groom:left:earR",160],["groom",130],["groom:right:earL",160],["groom:down",110],["groom",250]]],
+ ["LoafAlert","Alert loaf",[["loaf",420],["loaf:breath",220],["loaf:earL",140],["loaf:earR",140],["loaf:breath2",280],["loaf",450]]],
+ ["PageTurn","Turning a page",[["idle:book",350],["idle:book1",130],["idle:book2",130],["idle:half:book",250],["idle:book",500]]],
+ ["WaterPause","Watering pause",[["idle:plant",280],["idle:plant1",140],["idle:plant2",130],["idle:plant3",140],["idle:plant:earR",230],["idle:plant",400]]],
+ ["CuddleRest","Cuddle rest",[["happy",300],["happy:breath",350],["happy:breath2",450],["happy:breath",350],["happy",300]]]
  ];
  const frames=[],lookup=new Map(),clips=[];
  for(const [id,label,keys] of specs){
