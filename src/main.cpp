@@ -21,9 +21,11 @@
 #ifndef POCKETPAL_I2C_HZ
 #define POCKETPAL_I2C_HZ 400000UL
 #endif
-#ifndef POCKETPAL_FRAME_MS
-#define POCKETPAL_FRAME_MS 40u
+#ifndef POCKETPAL_FRAME_US
+#define POCKETPAL_FRAME_US 16667u
 #endif
+static_assert(POCKETPAL_FRAME_US>0,"frame period must be positive");
+uint32_t nextFrameUs=0,missedFrames=0;
 #include <cstring>
 #include "PressInput.h"
 #ifndef POCKETPAL_FSR_SENSE
@@ -60,7 +62,7 @@ static const char WEB_PASSWORD[] = "1209";
 bool setupMode=false, apReady=false, dirty=false, restarting=false, prefsOK=false, acted=false;
 uint32_t disconnectedAt=0; bool disconnected=false;
 uint32_t lastDiagnostic=0;
-uint32_t lastFrame=0,lastMinute=0,lastSave=0,lastAction=0,restartAt=0,lastRetry=0;
+uint32_t lastMinute=0,lastSave=0,lastAction=0,restartAt=0,lastRetry=0;
 uint32_t reactionAt=0; Action reaction=Action::Pet; bool reacting=false;
 QRCode wifiQR;
 uint8_t wifiQRBytes[128];
@@ -167,24 +169,33 @@ void loadPet(){
     dirty=true;savePet("initial");
 }
 // Run-based compositing: transparent pixels leave the room intact.
-void drawSprite(uint8_t frame,int x,int y,bool flip){
-    const char* pixels=SPRITES[frame%SPRITE_COUNT];
-    for(int row=0;row<SPRITE_SIDE;row++){
-        int col=0;
-        while(col<SPRITE_SIDE){
-            uint8_t c=spritePixel(pixels,row*SPRITE_SIDE+(flip?SPRITE_SIDE-1-col:col));
-            if(!c){++col;continue;}
-            uint8_t on=spriteLit(pixels,flip?SPRITE_SIDE-1-col:col,row)?1:0;
-            int start=col++;
-            while(col<SPRITE_SIDE){
-                uint8_t n=spritePixel(pixels,row*SPRITE_SIDE+(flip?SPRITE_SIDE-1-col:col));
-                if(!n||uint8_t(spriteLit(pixels,flip?SPRITE_SIDE-1-col:col,row))!=on)break;
-                ++col;
-            }
-            display.setDrawColor(on);display.drawHLine(x+start,y+row,col-start);
-        }
+// SH1106/U8g2 full-buffer memory: 128 columns per 8-pixel page.
+// Build a coverage mask and lit mask once per distinct sprite, then blit 200 bytes.
+uint8_t spriteMask[5][40],spriteInk[5][40];
+int cachedSprite=-1;
+void cacheSprite(uint8_t frame){
+    if(cachedSprite==frame)return;
+    cachedSprite=frame;memset(spriteMask,0,sizeof(spriteMask));memset(spriteInk,0,sizeof(spriteInk));
+    const char* art=SPRITES[frame%SPRITE_COUNT];
+    for(int y=0;y<40;y++)for(int x=0;x<40;x++){
+        if(!spritePixel(art,y*40+x))continue;
+        uint8_t bit=uint8_t(1u<<(y&7));spriteMask[y>>3][x]|=bit;
+        if(spriteLit(art,x,y))spriteInk[y>>3][x]|=bit;
     }
-    display.setDrawColor(1);
+}
+void mergePage(uint8_t* buf,int page,int x,uint8_t mask,uint8_t ink){
+    if(page<0||page>=8||x<0||x>=128||!mask)return;
+    uint8_t& b=buf[page*128+x];b=uint8_t((b&~mask)|(ink&mask));
+}
+void drawSprite(uint8_t frame,int x,int y,bool flip){
+    cacheSprite(frame);uint8_t* buf=display.getBufferPtr();
+    int page=y/8,shift=y%8;if(shift<0){shift+=8;--page;}
+    for(int row=0;row<5;row++)for(int col=0;col<40;col++){
+        const int src=flip?39-col:col;
+        uint16_t mask=uint16_t(spriteMask[row][src])<<shift,ink=uint16_t(spriteInk[row][src])<<shift;
+        mergePage(buf,page+row,x+col,uint8_t(mask),uint8_t(ink));
+        if(shift)mergePage(buf,page+row+1,x+col,uint8_t(mask>>8),uint8_t(ink>>8));
+    }
 }
 uint8_t previousBuffer[1024];
 bool displaySynced=false;
@@ -221,14 +232,14 @@ void drawHabitat(uint32_t now){
     int x=life.position(now);
     MotionSample sample=life.sample(now);
     // Contact shadow remains on floor as the bunny arcs above it.
-    if(sample.lift<0){display.drawHLine(x+11,52,18);}
+    if(sample.lift<0){int w=18+sample.lift;display.drawHLine(x+20-w/2,53,w);}
     drawSprite(sample.frame,x,14+sample.lift,life.facingLeft());
     display.setFont(u8g2_font_5x7_tr);
     const char* label=activityName(life.activity());int tx=128-display.getStrWidth(label);if(tx<0)tx=0;
     char shortName[17];std::strncpy(shortName,pet.name,sizeof(shortName));shortName[16]=0;
     while(display.getStrWidth(shortName)>tx-4&&shortName[0])shortName[std::strlen(shortName)-1]=0;
     display.drawStr(0,7,shortName);display.drawStr(tx,7,label);
-    if(life.animation()==Clip::Sleep){uint32_t t=life.phase(now);int dy=int(t/550);display.drawStr(x+29,22-dy,"z");display.drawStr(x+35,16-dy,"Z");}
+    if(life.animation()==Clip::Sleep||life.animation()==Clip::Dream){uint32_t t=life.phase(now);int dy=int(t/550);display.drawStr(x+29,22-dy,"z");display.drawStr(x+35,16-dy,"Z");}
     if(life.activity()==Activity::Cuddle){int h=x+30;display.drawBox(h,12,2,2);display.drawBox(h+3,12,2,2);display.drawBox(h,14,5,1);display.drawBox(h+1,15,3,1);display.drawPixel(h+2,16);}
     if(life.activity()==Activity::Curious)display.drawStr(x+35,15,"?");
     String ip=WiFi.status()==WL_CONNECTED?WiFi.localIP().toString():"Wi-Fi reconnecting";display.drawStr(0,63,ip.c_str());
@@ -310,14 +321,14 @@ void setup(){
     }
     if(WiFi.status()!=WL_CONNECTED){Serial.printf("[wifi] No station connection; status=%d\n",int(WiFi.status()));startSetupAP();}
     else{MDNS.begin("pocketpal");MDNS.addService("http","tcp",80);Serial.printf("[wifi] Home Wi-Fi connected: %s (setup AP off)\n",WiFi.localIP().toString().c_str());}
-    life.begin(millis(),esp_random());routes();lastMinute=lastSave=lastFrame=lastRetry=millis();render();
+    life.begin(millis(),esp_random());routes();lastMinute=lastSave=lastRetry=millis();render();nextFrameUs=micros()+POCKETPAL_FRAME_US;
 }
 void loop(){
     server.handleClient();uint32_t now=millis();pollFSR(now);now=millis();
     if(!clockStarted&&WiFi.status()==WL_CONNECTED){configTime(0,0,"pool.ntp.org","time.nist.gov");clockStarted=true;}
     if(uint32_t(now-presenceAt)>=12u*60u*60u*1000u){presence="Unknown";presenceAt=now;}
     life.tick(pet,now,nightTime());
-    if(uint32_t(now-lastDiagnostic)>=5000){lastDiagnostic=now;Serial.printf("[animation] frames=%lu transfers=%lu unchanged=%lu avg_us=%lu peak_us=%lu bus=%lu\n",(unsigned long)displayFrames,(unsigned long)displayTransfers,(unsigned long)displaySkipped,(unsigned long)(displayTransfers?displayMicros/displayTransfers:0),(unsigned long)displayPeak,(unsigned long)POCKETPAL_I2C_HZ);displayFrames=displayTransfers=displaySkipped=displayMicros=displayPeak=0;Serial.printf("[status] uptime=%lus heap=%lu mode=%d STA=%d AP=%s clients=%u IP=%s\n",(unsigned long)(now/1000),(unsigned long)ESP.getFreeHeap(),int(WiFi.getMode()),int(WiFi.status()),apReady?"ready":"off",unsigned(WiFi.softAPgetStationNum()),(setupMode?WiFi.softAPIP():WiFi.localIP()).toString().c_str());}if(restarting&&uint32_t(now-restartAt)>1000)ESP.restart();
+    if(uint32_t(now-lastDiagnostic)>=5000){lastDiagnostic=now;Serial.printf("[animation] frames=%lu transfers=%lu unchanged=%lu avg_us=%lu peak_us=%lu missed=%lu bus=%lu\n",(unsigned long)displayFrames,(unsigned long)displayTransfers,(unsigned long)displaySkipped,(unsigned long)(displayTransfers?displayMicros/displayTransfers:0),(unsigned long)displayPeak,(unsigned long)missedFrames,(unsigned long)POCKETPAL_I2C_HZ);missedFrames=0;displayFrames=displayTransfers=displaySkipped=displayMicros=displayPeak=0;Serial.printf("[status] uptime=%lus heap=%lu mode=%d STA=%d AP=%s clients=%u IP=%s\n",(unsigned long)(now/1000),(unsigned long)ESP.getFreeHeap(),int(WiFi.getMode()),int(WiFi.status()),apReady?"ready":"off",unsigned(WiFi.softAPgetStationNum()),(setupMode?WiFi.softAPIP():WiFi.localIP()).toString().c_str());}if(restarting&&uint32_t(now-restartAt)>1000)ESP.restart();
     if(uint32_t(now-lastMinute)>=60000){lastMinute+=60000;pet.minute();dirty=true;}
     if(dirty&&uint32_t(millis()-lastSave)>=(saveFault?5000u:60000u))savePet(saveFault?"retry":"periodic");
     if(setupMode){
@@ -327,5 +338,10 @@ void loop(){
         if(uint32_t(now-disconnectedAt)>=60000){Serial.println("[wifi] Falling back to setup AP");startSetupAP();lastRetry=millis();}
         else if(uint32_t(now-lastRetry)>=15000){lastRetry=now;WiFi.reconnect();}
     }else{disconnected=false;}
-    if(uint32_t(now-lastFrame)>=POCKETPAL_FRAME_MS){lastFrame=now;render();}delay(2);
+    const uint32_t us=micros();
+    if(int32_t(us-nextFrameUs)>=0){
+        const uint32_t late=us-nextFrameUs,slots=late/POCKETPAL_FRAME_US;
+        missedFrames+=slots;nextFrameUs+=(slots+1)*POCKETPAL_FRAME_US;render();
+    }
+    delay(1);
 }

@@ -22,7 +22,7 @@ header{display:flex;align-items:center;justify-content:space-between;gap:12px;ma
 <script>
 const $=id=>document.getElementById(id),ctx=$('room').getContext('2d'),palette=['','#4b3028','#fff3df','#ec9299','#eac8af'];
 const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches,statNames={happiness:'Happiness',energy:'Energy',fullness:'Fullness',bond:'Friendship'},bars={},sprites=new Map(),loading=new Set();
-let state=null,busy=false,online=false,poseAt=0,manifest=null,lastImage=null,manifestPending=null;const clipCache=new Map(),clipLoading=new Set();
+let state=null,busy=false,reading=false,epoch=0,online=false,poseAt=0,manifest=null,lastImage=null,manifestPending=null;const clipCache=new Map(),clipLoading=new Set();
 for(const [key,name] of Object.entries(statNames)){const el=document.createElement('div');el.className='stat';el.innerHTML='<span></span><span></span><div class="track" role="presentation"><div class="fill"></div></div>';el.children[0].textContent=name;$('stats').append(el);bars[key]=el}
 function rect(x,y,w,h,c){ctx.fillStyle=c;ctx.fillRect(x,y,w,h)}
 function drawRoom(night){
@@ -46,7 +46,7 @@ async function loadClip(id){
     try{const r=await fetch('/api/clip?id='+id,{cache:'no-store',signal:controller.signal});if(!r.ok)throw Error();const data=await r.text(),count=manifest[id].steps.length;if(data.length!==count*800||!/^[A-Y]+$/.test(data))throw Error();clipCache.set(id,Array.from({length:count},(_,i)=>data.slice(i*800,(i+1)*800)))}
     catch(e){}finally{clearTimeout(timer);clipLoading.delete(id)}
 }
-function sampleClip(c,ms){let t=Math.min(Math.max(0,ms),c.total-1);for(let i=0;i<c.steps.length;i++){const k=c.steps[i];if(t<k[1]){const next=c.steps[i+1],travel=k[3]+(next?Math.trunc((next[3]-k[3])*t/k[1]):0);return {i,lift:k[2],travel}}t-=k[1]}return {i:c.steps.length-1,lift:0,travel:100}}
+function sampleClip(c,ms){let t=Math.min(Math.max(0,ms),c.total-1);for(let i=0;i<c.steps.length;i++){const k=c.steps[i];if(t<k[1]){const next=c.steps[i+1],travel=k[3]+(next?Math.trunc((next[3]-k[3])*t/k[1]):0),d=next?(next[2]-k[2])*t/k[1]:0,lift=k[2]+Math.sign(d)*Math.floor(Math.abs(d)+0.5);return {i,lift,travel}}t-=k[1]}const k=c.steps[c.steps.length-1];return {i:c.steps.length-1,lift:k[2],travel:k[3]}}
 function draw(){
     drawRoom(state&&state.night);if(!state)return;
     const c=manifest&&manifest[state.clip],art=clipCache.get(state.clip);
@@ -57,7 +57,7 @@ function draw(){
     }
     if(!lastImage)return;
     const {pixels,x,y,flip,lift}=lastImage;
-    if(lift<0)rect(x+11,50,18,1,'#a88779');
+    if(lift<0){const w=18+lift;rect(x+20-Math.floor(w/2),50,w,1,'#a88779')}
     for(let j=0;j<40;j++)for(let i=0;i<40;i++){const index=j*40+(flip?39-i:i),v=pixels.charCodeAt(index>>1)-65,c=index%2?v%5:Math.floor(v/5);if(c)rect(x+i,y+j,1,1,palette[c])}
     if(state.activity==='Feeling loved'){const h=x+31;rect(h,8,2,2,'#d27885');rect(h+3,8,2,2,'#d27885');rect(h,10,5,1,'#d27885');rect(h+1,11,3,1,'#d27885');rect(h+2,12,1,1,'#d27885')}
     if(state.activity==='Sleeping'){ctx.fillStyle='#795b75';ctx.font='7px monospace';ctx.fillText('z Z',x+27,15)}
@@ -80,19 +80,19 @@ function show(s){
     if(!s.zoneSet)$('notice').textContent='Save your profile to enable the local day/night cycle.';
 }
 function offline(){online=false;$('status').classList.add('error');$('status').textContent='Disconnected'}
-async function refresh(){if(busy)return;busy=true;try{show(await api('/api/state'))}catch(e){offline()}finally{busy=false}}
+async function refresh(){if(busy||reading)return;reading=true;const generation=epoch;try{const s=await api('/api/state');if(generation===epoch&&!busy)show(s)}catch(e){if(generation===epoch&&!busy)offline()}finally{reading=false}}
 const buttons=[...document.querySelectorAll('[data-action],[data-presence]')];
 async function mutate(path,body,message){
-    if(busy)return;busy=true;buttons.forEach(x=>x.disabled=true);
+    if(busy)return;busy=true;++epoch;buttons.forEach(x=>x.disabled=true);
     try{const s=await api(path,body);show(s);$('notice').textContent=s.saveStatus==='error'?'Change applied, but save failed. Keep PocketPal powered on.':message}
     catch(e){$('notice').textContent='Could not complete action. Try again.'}
     finally{busy=false;buttons.forEach(x=>x.disabled=false)}
 }
 for(const b of buttons)b.addEventListener('click',()=>b.dataset.action?mutate('/api/action',{action:b.dataset.action},'A little moment together.'):mutate('/api/presence',{state:b.dataset.presence},'Presence updated.'));
 $('profile').addEventListener('submit',e=>{e.preventDefault();mutate('/api/profile',{name:$('name').value,offset:String(-new Date().getTimezoneOffset())},'Profile saved. Timezone updated.')});
-$('wifi').addEventListener('submit',async e=>{e.preventDefault();if(busy)return;busy=true;const b=e.target.querySelector('button');b.disabled=true;try{await api('/api/wifi',{ssid:$('ssid').value,password:$('password').value});$('password').value='';$('notice').textContent='Reconnecting. Join your home network and open the OLED address.';offline()}catch(e){$('notice').textContent='Could not save Wi-Fi.';b.disabled=false}finally{busy=false}});
+$('wifi').addEventListener('submit',async e=>{e.preventDefault();if(busy)return;busy=true;++epoch;const b=e.target.querySelector('button');b.disabled=true;try{await api('/api/wifi',{ssid:$('ssid').value,password:$('password').value});$('password').value='';$('notice').textContent='Reconnecting. Join your home network and open the OLED address.';offline()}catch(e){$('notice').textContent='Could not save Wi-Fi.';b.disabled=false}finally{busy=false}});
 $('preview').addEventListener('click',()=>mutate('/api/preview',{id:$('clipSelect').value},'Preview playing on the OLED.'));
-let lastDraw=0;function animate(t){if(t-lastDraw>=(reduced?500:40)){lastDraw=t;draw()}requestAnimationFrame(animate)}
+let lastDraw=0;function animate(t){if(!document.hidden&&(!reduced||t-lastDraw>=500)){lastDraw=t;draw()}requestAnimationFrame(animate)}
 draw();refresh();setInterval(()=>{if(!document.hidden)refresh()},400);requestAnimationFrame(animate);
 // Fetch the current clip first; then warm one uncached clip per interval, never fan out.
 setInterval(()=>{if(document.hidden||busy||!online||!manifest||clipLoading.size)return;const next=manifest.findIndex((_,i)=>!clipCache.has(i));if(next>=0)loadClip(next)},900);

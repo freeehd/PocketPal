@@ -13,9 +13,14 @@ inline MotionSample sampleClip(Clip clip,uint32_t ms){
     for(uint8_t i=0;i<c.count;i++){
         const AnimStep& k=c.steps[i];
         if(ms<k.ms){
-            uint8_t travel=k.travel;
-            if(i+1<c.count){int delta=int(c.steps[i+1].travel)-int(k.travel);travel=uint8_t(int(travel)+delta*int(ms)/int(k.ms));}
-            return {k.frame,k.lift,travel,i};
+            int travel=k.travel,lift=k.lift;
+            if(i+1<c.count){
+                const AnimStep& next=c.steps[i+1];
+                travel+=(int(next.travel)-travel)*int(ms)/int(k.ms);
+                int d=(int(next.lift)-lift)*int(ms);
+                lift+=(d>=0?d+int(k.ms)/2:d-int(k.ms)/2)/int(k.ms);
+            }
+            return {k.frame,int8_t(lift),uint8_t(travel),i};
         }
         ms-=k.ms;
     }
@@ -23,7 +28,8 @@ inline MotionSample sampleClip(Clip clip,uint32_t ms){
 }
 class Life {
     uint32_t started=0,span=0,clipAt=0,seed=1,serial=0;
-    bool initialized=false,moving=false,previewing=false;
+    bool initialized=false,moving=false,previewing=false,pendingCare=false;
+    Action queuedCare=Action::Pet;
     Activity current=Activity::Idle;
     Clip clip=Clip::Idle,previewClip=Clip::Idle;
     int anchor=44,from=44,to=44,destination=44;
@@ -35,13 +41,13 @@ class Life {
         to=anchor+(delta>16?16:delta< -16?-16:delta);
         moving=from!=to;setClip(Clip::Hop,now);
     }
-    Clip idleVariant(){static const Clip variants[]={Clip::Idle,Clip::Idle,Clip::Blink,Clip::Ear,Clip::Sniff,Clip::Look,Clip::Listen,Clip::Shake,Clip::Tail,Clip::Sneeze,Clip::Peek};return variants[random()%11];}
+    Clip idleVariant(){static const Clip variants[]={Clip::Idle,Clip::Idle,Clip::Blink,Clip::Ear,Clip::Sniff,Clip::Look,Clip::Listen,Clip::Shake,Clip::Tail,Clip::Sneeze,Clip::Peek,Clip::DoubleBlink,Clip::EarLeft,Clip::EarRight,Clip::Drowse,Clip::WatchWindow,Clip::BackGlance};return variants[random()%(sizeof(variants)/sizeof(variants[0]))];}
     Clip primary(Activity a){
         switch(a){case Activity::Groom:return Clip::Groom;case Activity::Read:return Clip::Read;case Activity::Garden:return Clip::Garden;case Activity::Eat:return Clip::Eat;case Activity::Sleep:return Clip::SleepDown;case Activity::Curious:{static const Clip variants[]={Clip::Curious,Clip::Surprise,Clip::Listen};return variants[random()%3];}case Activity::Cuddle:return Clip::Happy;case Activity::Play:return Clip::Binky;case Activity::Stretch:return Clip::Stretch;case Activity::Yawn:return Clip::Yawn;case Activity::Loaf:return random()%3==0?Clip::Flop:Clip::Loaf;case Activity::Explore:return Clip::Sniff;default:return idleVariant();}
     }
     void startActivity(Activity a,uint32_t now,uint32_t duration,int target){
         anchor=position(now);from=to=anchor;moving=false;previewing=false;
-        bool wasSleeping=clip==Clip::Sleep||clip==Clip::SleepDown||clip==Clip::Loaf||clip==Clip::Flop;
+        bool wasSleeping=clip==Clip::Sleep||clip==Clip::SleepDown||clip==Clip::Loaf||clip==Clip::Flop||clip==Clip::Dream||clip==Clip::LoafAlert;
         current=a;started=now;span=duration;destination=bounded(target);initialized=true;
         if(wasSleeping&&a!=Activity::Sleep&&a!=Activity::Loaf){setClip(Clip::Wake,now);return;}
         if(destination!=anchor){hopToward(now);return;}
@@ -52,14 +58,19 @@ class Life {
         if(moving){anchor=to;moving=false;from=to=anchor;if(anchor!=destination){hopToward(now);return;}setClip(primary(current),now);return;}
         if(previewing){setClip(previewClip,now);return;}
         if(clip==Clip::Wake&&anchor!=destination){hopToward(now);return;}
-        if(current==Activity::Sleep){setClip(Clip::Sleep,now);return;}
-        if(current==Activity::Cuddle){setClip(clip==Clip::Happy?(random()%2?Clip::Wave:Clip::Shy):Clip::Idle,now);return;}
-        if(current==Activity::Play){setClip(clip==Clip::Binky?(random()%2?Clip::Happy:Clip::Dance):Clip::Binky,now);return;}
+        if(current==Activity::Sleep){setClip(clip==Clip::Sleep&&random()%5==0?Clip::Dream:Clip::Sleep,now);return;}
+        if(current==Activity::Cuddle){static const Clip v[]={Clip::Nuzzle,Clip::HappySway,Clip::CuddleRest,Clip::Wave,Clip::Shy};setClip(v[random()%5],now);return;}
+        if(current==Activity::Play){static const Clip v[]={Clip::TinyHop,Clip::Binky,Clip::HappySway,Clip::Dance};setClip(v[random()%4],now);return;}
         if(current==Activity::Explore){setClip(clip==Clip::Sniff?(random()%2?Clip::Look:Clip::Dig):Clip::Sniff,now);return;}
+        if(current==Activity::Groom){setClip(clip==Clip::Groom?Clip::PawWash:Clip::Groom,now);return;}
+        if(current==Activity::Eat){setClip(clip==Clip::Eat?Clip::SnackPause:Clip::Eat,now);return;}
+        if(current==Activity::Loaf){setClip(clip==Clip::Loaf?Clip::LoafAlert:Clip::Loaf,now);return;}
+        if(current==Activity::Read){setClip(clip==Clip::Read?Clip::PageTurn:Clip::Read,now);return;}
+        if(current==Activity::Garden){setClip(clip==Clip::Garden?Clip::WaterPause:Clip::Garden,now);return;}
         setClip(primary(current),now);
     }
 public:
-    void begin(uint32_t now,uint32_t entropy){seed=entropy?entropy:1;anchor=from=to=destination=44;moving=false;previewing=false;initialized=true;current=Activity::Idle;started=now;span=4500;setClip(Clip::Idle,now);}
+    void begin(uint32_t now,uint32_t entropy){seed=entropy?entropy:1;anchor=from=to=destination=44;moving=false;previewing=false;pendingCare=false;initialized=true;current=Activity::Idle;started=now;span=4500;setClip(Clip::Idle,now);}
     Activity activity()const{return current;}
     uint32_t elapsed(uint32_t now)const{return now-started;}
     Clip animation()const{return clip;}
@@ -73,16 +84,19 @@ public:
     bool facingLeft()const{return moving&&to>from;}
     void greet(uint32_t now){startActivity(Activity::Cuddle,now,4500,position(now));}
     void react(Action a,uint32_t now){
-        int x=position(now);
+        // Care stats are applied by the caller immediately; finish airborne motion before changing pose.
+        if(sample(now).lift<0){queuedCare=a;pendingCare=true;return;}
+        pendingCare=false;int x=position(now);
         switch(a){case Action::Feed:startActivity(Activity::Eat,now,4500,x);break;case Action::Pet:startActivity(Activity::Cuddle,now,3600,x);break;case Action::Play:startActivity(Activity::Play,now,5500,x);break;case Action::Rest:startActivity(Activity::Sleep,now,16000,x);break;}
         // Direct touch must be acknowledged immediately, even if the rabbit was asleep.
         if(a!=Action::Rest&&clip==Clip::Wake){setClip(primary(current),now);}
     }
     void preview(Clip c,uint32_t now){
-        anchor=position(now);from=to=destination=anchor;moving=false;previewing=true;current=Activity::Preview;started=now;span=6000;previewClip=c;setClip(c,now);
+        pendingCare=false;anchor=position(now);from=to=destination=anchor;moving=false;previewing=true;current=Activity::Preview;started=now;span=6000;previewClip=c;setClip(c,now);
     }
     void tick(const Pet& pet,uint32_t now,bool night){
         if(!initialized)begin(now,1);
+        if(pendingCare&&sample(now).lift==0){Action a=queuedCare;pendingCare=false;react(a,now);return;}
         // Finish the current short clip before selecting a new autonomous action.
         if(now-clipAt<clipData(clip).total)return;
         if(moving||elapsed(now)<span){nextClip(now);return;}
