@@ -8,15 +8,15 @@ All 50 animation clips now use the selected reference sheet as their source. Edi
 
 ## Motion Studio
 
-50 timed animation clips with 105 distinct frames derived from the approved plush rabbit sheet, a preview selector in Safari, and optimized OLED partial updates. See [animation research and validation](docs/ANIMATION.md).
+50 timed animation clips with 105 distinct frames derived from the approved plush rabbit sheet, a preview selector in Safari, and optimized OLED partial updates. See the [definitive animation reference](docs/ANIMATION_REFERENCE.md), [Motion 60](docs/MOTION_60.md) and historical [animation research](docs/ANIMATION.md).
 
 ## Phase 2 preview — A living companion
 
-Approved design: cream and pink floppy-tipped rabbit with dark dot eyes, tiny nose, rounded body and paws. Twenty 40×40 frames across ten poses share palette data between OLED and Safari. Autonomous activities, growth (powered-on age plus XP), four early personality tendencies, rename, local day/night via NTP and browser timezone, explicit home/away signals. No passive iPhone detection. Garden and reading are visual activities, not full inventory or garden systems. Full V1 features remain planned. Saves migrate from v2 to v3 with the old keys retained; normal upload only, never erase flash.
+Approved design: cream and pink floppy-tipped rabbit with dark dot eyes, tiny nose, rounded body and paws. 105 distinct 40×40 frames across 50 clips share palette data between OLED and Safari. Autonomous activities, growth (powered-on age plus XP), four early personality tendencies, rename, local day/night via NTP and browser timezone, explicit home/away signals. No passive iPhone detection. Garden and reading are visual activities, not full inventory or garden systems. Full V1 features remain planned. Saves migrate from v2 to v3 with the old keys retained; normal upload only, never erase flash.
 
 ## Current status
 
-Milestone 1 development preview, not hardware validated. The firmware contains a rabbit simulation, basic OLED habitat and reactions, protected Wi-Fi setup, a local HTTP portal and periodic persistence. The full game and integrations are planned in `docs/` and are not yet implemented.
+Phase 2 development preview. Initial hardware foundation and persistence were user-validated; latest motion hardware acceptance is pending. The firmware contains a rabbit simulation, basic OLED habitat and reactions, protected Wi-Fi setup, a local HTTP portal and periodic persistence. The full game and integrations are planned in `docs/` and are not yet implemented.
 
 ## Hardware
 
@@ -81,4 +81,4 @@ g++ -std=c++11 -Wall -Wextra -Werror -Iinclude tests/life_test.cpp -o life_test
 ./life_test
 ```
 
-The portable simulation test covers stat boundaries, mood priority, interaction, survival during seven simulated powered-on days and age overflow. The web page uses no third-party CDN. No physical board or firmware compiler was available at packaging time.
+The portable simulation test covers stat boundaries, mood priority, interaction, survival during seven simulated powered-on days and age overflow. The web page uses no third-party CDN. GitHub Actions compiles ESP32 firmware and executes portable tests; latest Motion 60 baseline CI passed. Physical board regression remains pending.
