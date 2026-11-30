@@ -1,0 +1,5 @@
+#include "Adventure.h"
+#include "Weather.h"
+#include <cassert>
+using namespace pocketpal;
+int main(){Pet p;Productivity w;Adventure a;w.roll(20000);assert(w.addTask("Call"));assert(w.addHabit("Read",0,127,1));assert(w.setReminder(0,10));auto& r=a.reminders;assert(r.setTask(w,0,100));assert(r.next(w,20000,5,99)==-1);assert(r.next(w,20000,10,100)==0);assert(r.next(w,20000,10,100)==8);assert(r.next(w,20000,10,100)==-1);assert(r.snooze(w,8,20000,100));assert(r.next(w,20000,11,699)==-1);assert(r.next(w,20000,12,700)==8);assert(w.finishTask(0,20000,p));assert(!r.snooze(w,0,20000,701));uint8_t b[GAME_SAVE_SIZE];encodeGame(p,w,a,12,b);Adventure z;uint32_t seq;assert(decodeGame(b,sizeof(b),p,w,z,seq)&&z.reminders.tasks[0].deadline==100&&z.reminders.tasks[0].notified==100);uint8_t old[V7_GAME_SIZE];encodeV7(p,w,a,13,old);assert(decodeGame(old,sizeof(old),p,w,z,seq)&&z.reminders.tasks[0].deadline==0);assert(weatherKind(61)==WeatherKind::Rain&&weatherKind(95)==WeatherKind::Storm&&weatherKind(255)==WeatherKind::Unknown);WeatherData d;d.code=0;d.fetched=100;assert(d.fresh(3700)&&!d.fresh(3701));}

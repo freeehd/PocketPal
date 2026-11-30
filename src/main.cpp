@@ -1,0 +1,1100 @@
+#include <Arduino.h>
+#include <WiFi.h>
+#include <WebServer.h>
+#include <Preferences.h>
+#include <ESPmDNS.h>
+#include <U8g2lib.h>
+#include <Wire.h>
+#include <esp_system.h>
+#include <esp_wifi.h>
+#ifndef POCKETPAL_WIFI_CHANNEL
+#define POCKETPAL_WIFI_CHANNEL 1
+#endif
+#ifndef POCKETPAL_WIFI_TX_POWER
+#define POCKETPAL_WIFI_TX_POWER WIFI_POWER_8_5dBm
+#endif
+#include <qrcode.h>
+#include "Pet.h"
+#include "SaveCodec.h"
+#include "Productivity.h"
+#include "Adventure.h"
+#include "Navigation.h"
+#include "ChecklistUI.h"
+#include "InteractionEvents.h"
+#include "ServoDriver.h"
+#include "Weather.h"
+#include <esp_http_client.h>
+#include "WeatherCA.h"
+#include <cJSON.h>
+#include <math.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <freertos/queue.h>
+#include "Life.h"
+#include "SpriteBlitter.h"
+#include <time.h>
+#ifndef POCKETPAL_I2C_HZ
+#define POCKETPAL_I2C_HZ 400000UL
+#endif
+#ifndef POCKETPAL_FRAME_US
+#define POCKETPAL_FRAME_US 16667u
+#endif
+static_assert(POCKETPAL_FRAME_US>0,"frame period must be positive");
+uint32_t nextFrameUs=0,missedFrames=0;
+#include <cstring>
+#include "PressInput.h"
+#ifndef POCKETPAL_FSR_SENSE
+#define POCKETPAL_FSR_SENSE 0
+#endif
+#ifndef POCKETPAL_FSR_RETURN
+#define POCKETPAL_FSR_RETURN 1
+#endif
+static_assert(POCKETPAL_FSR_SENSE != POCKETPAL_FSR_RETURN, "FSR pins must differ");
+
+#include "Portal.h"
+#ifndef POCKETPAL_SDA
+#define POCKETPAL_SDA 8
+#endif
+#ifndef POCKETPAL_SCL
+#define POCKETPAL_SCL 9
+#endif
+static_assert(POCKETPAL_FSR_SENSE != POCKETPAL_SDA && POCKETPAL_FSR_SENSE != POCKETPAL_SCL && POCKETPAL_FSR_RETURN != POCKETPAL_SDA && POCKETPAL_FSR_RETURN != POCKETPAL_SCL, "FSR pins must not overlap OLED");
+static_assert(POCKETPAL_SERVO_PIN!=POCKETPAL_FSR_SENSE&&POCKETPAL_SERVO_PIN!=POCKETPAL_FSR_RETURN&&POCKETPAL_SERVO_PIN!=POCKETPAL_SDA&&POCKETPAL_SERVO_PIN!=POCKETPAL_SCL,"Servo pin conflict");
+using namespace pocketpal;
+U8G2_SH1106_128X64_NONAME_F_HW_I2C display(U8G2_R0,U8X8_PIN_NONE,POCKETPAL_SCL,POCKETPAL_SDA);
+WebServer server(80);
+Preferences prefs;
+Pet pet;
+Productivity work;
+Adventure adventure;
+Navigation nav;
+Life life;
+char reminderText[TITLE_SIZE]={};uint32_t reminderAt=0;int reminderId=-1;uint32_t lastReminderShown=0;
+uint32_t utcNow(){time_t t=time(nullptr);return t>=1700000000&&int64_t(t)<=UINT32_MAX?uint32_t(t):0;}
+uint32_t localDay(){uint32_t t=utcNow();return t&&pet.zoneSet?uint32_t((int64_t(t)+int64_t(pet.utcOffset)*60)/86400):0;}
+const char* presence="Unknown";
+uint32_t presenceAt=0;
+bool clockStarted=false;
+int localHour(){time_t t=time(nullptr);if(t<1700000000||!pet.zoneSet)return -1;int64_t minutes=int64_t(t)/60+pet.utcOffset;return int((minutes%1440+1440)%1440/60);}
+bool nightTime(){int h=localHour();return h>=0&&(h<7||h>=21);}
+String apPassword, ssid, wifiPass, apName;
+// Public development defaults for local web login only.
+static const char WEB_USER[] = "sahoor";
+static const char WEB_PASSWORD[] = "1209";
+bool setupMode=false, apReady=false, dirty=false, restarting=false, prefsOK=false, acted=false;
+uint32_t disconnectedAt=0; bool disconnected=false;
+uint32_t lastDiagnostic=0;
+uint32_t lastMinute=0,lastSave=0,lastAction=0,restartAt=0,lastRetry=0;
+uint32_t reactionAt=0; Action reaction=Action::Pet; bool reacting=false;
+QRCode wifiQR;
+uint8_t wifiQRBytes[128];
+bool qrReady=false, manualSetupView=false, showQR=true;
+uint32_t setupViewAt=0;
+GestureInput fsr;
+void navigate(Gesture g,uint32_t now);
+int activeSaveSlot=-1;
+uint32_t saveGeneration=0;
+bool saveFault=false;
+bool savePet(const char* reason);
+
+HapticSettings hapticSettings;
+struct HapticRequest {Effect effect;uint32_t at;};
+QueueHandle_t hapticEvents=nullptr,hapticConfig=nullptr;
+bool hapticReady=false;
+uint32_t feedbackAt=0,feedbackSerial=0;
+Effect feedbackEffect=Effect::Silent;
+char feedbackText[32]={};
+void hapticTask(void*){
+    ServoDriver driver;HapticEngine engine;HapticSettings config;config.enabled=false;engine.configure(config,driver);
+    for(;;){
+        if(xQueueReceive(hapticConfig,&config,0)==pdTRUE){engine.configure(config,driver);}
+        const uint32_t now=millis();engine.tick(now,driver);
+        HapticRequest r;while(xQueueReceive(hapticEvents,&r,0)==pdTRUE){uint32_t stamp=millis();if(uint32_t(stamp-r.at)<250)engine.request(r.effect,stamp,driver);}
+        engine.idle(millis(),driver);vTaskDelay(pdMS_TO_TICKS(5)>0?pdMS_TO_TICKS(5):1);
+    }
+}
+void hapticApply(){
+    if(hapticReady){xQueueReset(hapticEvents);xQueueOverwrite(hapticConfig,&hapticSettings);}
+}
+void hapticBegin(){
+    pinMode(POCKETPAL_SERVO_PIN,OUTPUT);digitalWrite(POCKETPAL_SERVO_PIN,LOW);
+    hapticEvents=xQueueCreate(4,sizeof(HapticRequest));hapticConfig=xQueueCreate(1,sizeof(HapticSettings));
+    if(hapticEvents&&hapticConfig&&xTaskCreate(hapticTask,"haptic",3072,nullptr,2,nullptr)==pdPASS){hapticReady=true;hapticApply();}
+    Serial.printf("[haptic] %s GPIO%d\n",hapticReady?"ready":"disabled",POCKETPAL_SERVO_PIN);
+}
+void loadHapticSettings(){
+    uint8_t b[16]={};if(!prefsOK||prefs.getBytesLength("haptic-v1")!=sizeof(b)||prefs.getBytes("haptic-v1",b,sizeof(b))!=sizeof(b)||read32(b+12)!=saveCRC(b,12))return;
+    HapticSettings s;s.enabled=b[0]&1;s.web=b[0]&2;s.ambient=b[0]&4;s.quiet=b[0]&8;s.instant=b[0]&16;s.intensity=b[1];s.profile=b[2];s.kick=b[3];s.center=get16(b+4);s.amplitude=get16(b+6);
+    if(s.valid()){if(!b[8]&&s.intensity==70&&s.profile==1&&s.amplitude==350&&s.kick==20&&s.center==1500){s.intensity=100;s.profile=2;}hapticSettings=s;}
+}
+bool saveHapticSettings(const HapticSettings& s){
+    if(!prefsOK||!s.valid())return false;
+    uint8_t b[16]={},check[16];b[0]=(s.enabled?1:0)|(s.web?2:0)|(s.ambient?4:0)|(s.quiet?8:0)|(s.instant?16:0);b[1]=s.intensity;b[2]=s.profile;b[3]=s.kick;put16(b+4,s.center);put16(b+6,s.amplitude);b[8]=1;write32(b+12,saveCRC(b,12));
+    return prefs.putBytes("haptic-v1",b,sizeof(b))==sizeof(b)&&prefs.getBytes("haptic-v1",check,sizeof(check))==sizeof(check)&&memcmp(b,check,sizeof(b))==0;
+}
+bool feedback(Effect e,FeedbackSource src=FeedbackSource::Button,const char* label=nullptr){
+    if(e==Effect::Silent)return false;
+    if(label){feedbackAt=millis();feedbackEffect=e;++feedbackSerial;snprintf(feedbackText,sizeof(feedbackText),"%s",label);}
+    if(restarting||!hapticReady||!feedbackAllowed(hapticSettings,src,nightTime()||localHour()<0,work.focusDeadline!=0,e))return false;
+    HapticRequest r{e,millis()};return xQueueSend(hapticEvents,&r,0)==pdTRUE;
+}
+
+
+struct WeatherLocation{int32_t lat=0,lon=0;uint32_t generation=0;bool enabled=false;};
+WeatherLocation weatherLocation;WeatherData weather;
+QueueHandle_t weatherJobs=nullptr,weatherResults=nullptr;
+bool weatherReady=false;uint32_t weatherAttempt=0;
+struct WeatherBuffer{char data[3072];size_t len=0;bool overflow=false;};
+esp_err_t weatherHttp(esp_http_client_event_t* e){
+    if(e->event_id==HTTP_EVENT_ON_DATA){auto* b=static_cast<WeatherBuffer*>(e->user_data);if(e->data_len<0||size_t(e->data_len)>=sizeof(b->data)-b->len){b->overflow=true;return ESP_FAIL;}memcpy(b->data+b->len,e->data,e->data_len);b->len+=e->data_len;b->data[b->len]=0;}return ESP_OK;
+}
+bool fetchWeather(const WeatherLocation& loc,WeatherData& out){
+    char url[380];snprintf(url,sizeof(url),"https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,weather_code,is_day&hourly=precipitation_probability&forecast_hours=4&timezone=GMT&timeformat=unixtime",loc.lat/10000.0,loc.lon/10000.0);
+    WeatherBuffer* b=new(std::nothrow) WeatherBuffer;if(!b)return false;
+    esp_http_client_config_t cfg{};cfg.url=url;cfg.timeout_ms=7000;cfg.event_handler=weatherHttp;cfg.user_data=b;cfg.cert_pem=WEATHER_CA;cfg.disable_auto_redirect=true;
+    auto client=esp_http_client_init(&cfg);bool ok=false;
+    if(client){esp_err_t result=esp_http_client_perform(client);ok=result==ESP_OK&&esp_http_client_get_status_code(client)==200&&!b->overflow;esp_http_client_cleanup(client);}
+    if(!ok){delete b;return false;}
+    cJSON* root=cJSON_Parse(b->data);delete b;if(!root)return false;
+    cJSON* current=cJSON_GetObjectItemCaseSensitive(root,"current"),*hourly=cJSON_GetObjectItemCaseSensitive(root,"hourly");
+    cJSON* temp=cJSON_GetObjectItemCaseSensitive(current,"temperature_2m"),*code=cJSON_GetObjectItemCaseSensitive(current,"weather_code"),*day=cJSON_GetObjectItemCaseSensitive(current,"is_day"),*time=cJSON_GetObjectItemCaseSensitive(current,"time");
+    cJSON* probs=cJSON_GetObjectItemCaseSensitive(hourly,"precipitation_probability"),*times=cJSON_GetObjectItemCaseSensitive(hourly,"time");
+    ok=cJSON_IsNumber(temp)&&temp->valuedouble>=-90&&temp->valuedouble<=65&&cJSON_IsNumber(code)&&weatherKind(code->valueint)!=WeatherKind::Unknown&&cJSON_IsNumber(day)&&cJSON_IsNumber(time);
+    if(ok){out.temp=int16_t(lround(temp->valuedouble));out.code=uint8_t(code->valueint);out.day=day->valueint!=0;out.generation=loc.generation;out.fetched=utcNow();
+        // Open-Meteo probability is for the preceding hour: choose the first hourly boundary after current time.
+        for(int i=0;i<cJSON_GetArraySize(times);i++){auto* at=cJSON_GetArrayItem(times,i);auto* pr=cJSON_GetArrayItem(probs,i);if(cJSON_IsNumber(at)&&at->valuedouble>time->valuedouble&&cJSON_IsNumber(pr)&&pr->valueint>=0&&pr->valueint<=100){out.rain=uint8_t(pr->valueint);break;}}
+    }
+    cJSON_Delete(root);return ok&&out.fetched;
+}
+void weatherTask(void*){WeatherLocation loc;for(;;){if(xQueueReceive(weatherJobs,&loc,portMAX_DELAY)==pdTRUE){WeatherData d;d.generation=loc.generation;if(loc.enabled&&fetchWeather(loc,d))xQueueOverwrite(weatherResults,&d);else {d.fetched=0;xQueueOverwrite(weatherResults,&d);}}}}
+void weatherBegin(){
+    weatherLocation.enabled=prefsOK&&prefs.getBool("weather-on",false);weatherLocation.lat=prefsOK?prefs.getInt("weather-lat",0):0;weatherLocation.lon=prefsOK?prefs.getInt("weather-lon",0):0;weatherLocation.generation=1;
+    if(weatherLocation.lat<-900000||weatherLocation.lat>900000||weatherLocation.lon<-1800000||weatherLocation.lon>1800000)weatherLocation.enabled=false;
+    weatherJobs=xQueueCreate(1,sizeof(WeatherLocation));weatherResults=xQueueCreate(1,sizeof(WeatherData));if(weatherJobs&&weatherResults&&xTaskCreate(weatherTask,"weather",6144,nullptr,1,nullptr)==pdPASS)weatherReady=true;
+}
+void tickWeather(){
+    if(!weatherReady)return;WeatherData d;if(xQueueReceive(weatherResults,&d,0)==pdTRUE&&d.generation==weatherLocation.generation&&d.fetched)weather=d;
+    if(!weatherLocation.enabled||setupMode||WiFi.status()!=WL_CONNECTED||!utcNow())return;
+    uint32_t now=millis();uint32_t interval=weather.fresh(utcNow())?900000u:120000u;
+    if(!weatherAttempt||uint32_t(now-weatherAttempt)>=interval){weatherAttempt=now?now:1;xQueueOverwrite(weatherJobs,&weatherLocation);}
+}
+
+void buildWifiQR(){
+    // Both fields are generated locally: fixed ASCII SSID and hex password.
+    // Version 3-L allows up to 53 bytes in byte mode.
+    char payload[64];
+    int len=snprintf(payload,sizeof(payload),"WIFI:T:WPA;S:%s;P:%s;;",apName.c_str(),apPassword.c_str());
+    qrReady=len>0 && len<=53 && qrcode_getBufferSize(3)<=sizeof(wifiQRBytes)
+        && qrcode_initText(&wifiQR,wifiQRBytes,3,ECC_LOW,payload)==0;
+    Serial.printf("[setup] Wi-Fi QR %s\n",qrReady?"ready":"unavailable; use text");
+}
+void drawSetupQR(){
+    // Standard dark modules on a light field, including a 4-module quiet zone.
+    constexpr uint8_t scale=1, quiet=4, x0=2, y0=13;
+    const uint8_t side=(wifiQR.size+2*quiet)*scale;
+    display.setDrawColor(1);display.drawBox(x0,y0,side,side);
+    display.setDrawColor(0);
+    for(uint8_t y=0;y<wifiQR.size;y++)for(uint8_t x=0;x<wifiQR.size;x++)
+        if(qrcode_getModule(&wifiQR,x,y))display.drawBox(x0+(x+quiet)*scale,y0+(y+quiet)*scale,scale,scale);
+    display.setDrawColor(1);
+    display.drawStr(0,8,"SCAN TO JOIN WI-FI");
+    display.drawStr(43,20,apName.c_str());
+    display.drawStr(43,32,"iPhone Camera");
+    display.drawStr(43,44,"Tap for password");
+    display.drawStr(0,63,"Then: 192.168.4.1");
+}
+bool applyAction(Action action,uint32_t now,FeedbackSource source=FeedbackSource::Button){
+    if(acted&&uint32_t(now-lastAction)<900){feedback(Effect::Error,source);return false;}
+    acted=true;lastAction=now;Pet previous=pet;pet.act(action);reaction=action;reactionAt=now;reacting=true;life.react(action,now);
+    if(!samePet(previous,pet))dirty=true;
+    bool saved=!dirty||savePet("interaction");feedback(saved?careEffect(action):Effect::Error,source,saved?nullptr:"Save pending");
+    return true;
+}
+void pollFSR(uint32_t now){
+    bool was=fsr.pressing();Gesture g=fsr.update(digitalRead(POCKETPAL_FSR_SENSE)==LOW,now);
+    if(!setupMode&&hapticSettings.instant&&!was&&fsr.pressing())feedback(Effect::Tick);
+    if(g==Gesture::None)return;
+    if(setupMode){
+        nav.enter(Page::Home,now);
+        if(apReady&&qrReady){
+            if(!manualSetupView)showQR=uint32_t(now-setupViewAt)%28000<20000;
+            showQR=!showQR;manualSetupView=true;feedback(Effect::Click);
+        }
+        Serial.println("[fsr] Setup screen tap");
+    }else navigate(g,now);
+}
+// Legacy ABI is kept only for importing the original preview save.
+struct LegacySave { uint32_t magic; uint8_t happiness,energy,fullness,bond; uint32_t xp,coins,ageMinutes; };
+static_assert(sizeof(LegacySave)==20,"legacy layout");
+const char* const SAVE_KEYS[]={"pet-v8-a","pet-v8-b"};
+const char* const V7_KEYS[]={"pet-v7-a","pet-v7-b"};
+const char* const V6_KEYS[]={"pet-v6-a","pet-v6-b"};
+const char* const V5_KEYS[]={"pet-v5-a","pet-v5-b"};
+const char* const V4_KEYS[]={"pet-v4-a","pet-v4-b"};
+const char* const V3_KEYS[]={"pet-v3-a","pet-v3-b"};
+const char* const V2_KEYS[]={"pet-v2-a","pet-v2-b"};
+bool readSave(const char* key,Pet& out,uint32_t& seq){
+    if(!prefs.isKey(key))return false;
+    uint8_t bytes[SAVE_SIZE];
+    size_t n=prefs.getBytesLength(key);
+    if((n!=SAVE_SIZE&&n!=V2_SAVE_SIZE)||prefs.getBytes(key,bytes,n)!=n||!decodeSave(bytes,n,out,seq)){
+        Serial.printf("[save] Invalid slot %s; ignoring\n",key);return false;
+    }
+    return true;
+}
+bool readWorld(const char* key,Pet& p,Productivity& w,Adventure& a,uint32_t& seq){
+    if(!prefs.isKey(key))return false;
+    uint8_t b[GAME_SAVE_SIZE];
+    size_t n=prefs.getBytesLength(key);
+    if((n!=sizeof(b)&&n!=V7_GAME_SIZE&&n!=V6_GAME_SIZE&&n!=WORLD_SAVE_SIZE&&n!=V4_WORLD_SIZE)||prefs.getBytes(key,b,n)!=n||!decodeGame(b,n,p,w,a,seq)){
+        Serial.printf("[save] Invalid combined slot %s\n",key);return false;
+    }return true;
+}
+bool savePet(const char* reason){
+    lastSave=millis();
+    if(!prefsOK){saveFault=true;Serial.println("[save] FAILED: NVS unavailable");return false;}
+    const int slot=activeSaveSlot==0?1:0;
+    const uint32_t next=saveGeneration+1;
+    uint8_t bytes[GAME_SAVE_SIZE],verify[GAME_SAVE_SIZE];
+    encodeGame(pet,work,adventure,next,bytes);
+    const char* key=SAVE_KEYS[slot];
+    if(prefs.putBytes(key,bytes,sizeof(bytes))!=sizeof(bytes)
+       ||prefs.getBytesLength(key)!=sizeof(bytes)
+       ||prefs.getBytes(key,verify,sizeof(verify))!=sizeof(verify)
+       ||memcmp(bytes,verify,sizeof(bytes))!=0){
+        saveFault=true;dirty=true;Serial.printf("[save] FAILED reason=%s slot=%s; will retry\n",reason,key);return false;
+    }
+    activeSaveSlot=slot;saveGeneration=next;dirty=false;saveFault=false;
+    Serial.printf("[save] OK reason=%s slot=%s gen=%lu bond=%u age=%lu happiness=%u energy=%u fullness=%u\n",reason,key,(unsigned long)next,unsigned(pet.bond),(unsigned long)pet.ageMinutes,unsigned(pet.happiness),unsigned(pet.energy),unsigned(pet.fullness));
+    return true;
+}
+void loadPet(){
+    Pet a,b;uint32_t sa=0,sb=0;
+    Productivity wa,wb;Adventure aa,ab;
+    const bool va=readWorld(SAVE_KEYS[0],a,wa,aa,sa),vb=readWorld(SAVE_KEYS[1],b,wb,ab,sb);
+    if(va||vb){
+        activeSaveSlot=vb&&(!va||newerSave(sb,sa))?1:0;
+        pet=activeSaveSlot==0?a:b;work=activeSaveSlot==0?wa:wb;adventure=activeSaveSlot==0?aa:ab;saveGeneration=activeSaveSlot==0?sa:sb;
+        Serial.printf("[save] RESTORED slot=%s gen=%lu bond=%u age=%lu happiness=%u energy=%u fullness=%u\n",SAVE_KEYS[activeSaveSlot],(unsigned long)saveGeneration,unsigned(pet.bond),(unsigned long)pet.ageMinutes,unsigned(pet.happiness),unsigned(pet.energy),unsigned(pet.fullness));
+        return;
+    }
+    const bool v7a=readWorld(V7_KEYS[0],a,wa,aa,sa),v7b=readWorld(V7_KEYS[1],b,wb,ab,sb);
+    if(v7a||v7b){bool takeB=v7b&&(!v7a||newerSave(sb,sa));pet=takeB?b:a;work=takeB?wb:wa;adventure=takeB?ab:aa;saveGeneration=takeB?sb:sa;dirty=true;savePet("v8-migration");return;}
+    const bool v6a=readWorld(V6_KEYS[0],a,wa,aa,sa),v6b=readWorld(V6_KEYS[1],b,wb,ab,sb);
+    if(v6a||v6b){bool takeB=v6b&&(!v6a||newerSave(sb,sa));pet=takeB?b:a;work=takeB?wb:wa;adventure=takeB?ab:aa;saveGeneration=takeB?sb:sa;dirty=true;savePet("v8-migration");return;}
+    const bool v5a=readWorld(V5_KEYS[0],a,wa,aa,sa),v5b=readWorld(V5_KEYS[1],b,wb,ab,sb);
+    if(v5a||v5b){bool takeB=v5b&&(!v5a||newerSave(sb,sa));pet=takeB?b:a;work=takeB?wb:wa;adventure=takeB?ab:aa;saveGeneration=takeB?sb:sa;dirty=true;savePet("v8-migration");return;}
+    const bool v4a=readWorld(V4_KEYS[0],a,wa,aa,sa),v4b=readWorld(V4_KEYS[1],b,wb,ab,sb);
+    if(v4a||v4b){bool takeB=v4b&&(!v4a||newerSave(sb,sa));pet=takeB?b:a;work=takeB?wb:wa;adventure=takeB?ab:aa;saveGeneration=takeB?sb:sa;dirty=true;Serial.println("[save] RESTORED v4; migrating v5");savePet("v8-migration");return;}
+    const bool v3a=readSave(V3_KEYS[0],a,sa),v3b=readSave(V3_KEYS[1],b,sb);
+    if(v3a||v3b){bool takeB=v3b&&(!v3a||newerSave(sb,sa));pet=takeB?b:a;saveGeneration=takeB?sb:sa;dirty=true;Serial.println("[save] RESTORED v3; migrating to combined v4");savePet("v8-migration");return;}
+    const bool oldA=readSave(V2_KEYS[0],a,sa),oldB=readSave(V2_KEYS[1],b,sb);
+    if(oldA||oldB){bool takeB=oldB&&(!oldA||newerSave(sb,sa));pet=takeB?b:a;saveGeneration=takeB?sb:sa;dirty=true;Serial.println("[save] RESTORED v2; migrating without deleting original");savePet("v8-migration");return;}
+    if(prefs.isKey("pet-v1")){
+        LegacySave old{};
+        if(prefs.getBytesLength("pet-v1")==sizeof(old)&&prefs.getBytes("pet-v1",&old,sizeof(old))==sizeof(old)&&old.magic==0x50504C31u&&old.happiness<=100&&old.energy<=100&&old.fullness<=100&&old.bond<=100){
+            pet.happiness=old.happiness;pet.energy=old.energy;pet.fullness=old.fullness;pet.bond=old.bond;pet.xp=old.xp;pet.coins=old.coins;pet.ageMinutes=old.ageMinutes;dirty=true;Serial.printf("[save] RESTORED legacy bond=%u age=%lu\n",unsigned(pet.bond),(unsigned long)pet.ageMinutes);savePet("migration");return;
+        }
+        Serial.println("[save] Legacy save invalid or incompatible");
+    }
+    Serial.println("[save] No valid save; starting with default pet");
+    // Keep the legacy key intact, even after a successful migration.
+    dirty=true;savePet("initial");
+}
+// Run-based compositing: transparent pixels leave the room intact.
+SpriteBlitter spriteBlitter;
+void drawSprite(uint8_t frame,int x,int y,bool flip){
+    spriteBlitter.draw(display.getBufferPtr(),frame,x,y,flip);
+}
+uint8_t previousBuffer[1024];
+bool displaySynced=false;
+uint32_t displayFrames=0,displayTransfers=0,displaySkipped=0,displayMicros=0,displayPeak=0;
+void flushDisplay(){
+    uint32_t start=micros();++displayFrames;
+    const uint8_t* buf=display.getBufferPtr();
+    if(!displaySynced){display.sendBuffer();memcpy(previousBuffer,buf,sizeof(previousBuffer));displaySynced=true;}
+    else{
+        uint8_t left[8],right[8];unsigned tiles=0,rows=0;
+        for(unsigned row=0;row<8;row++){
+            left[row]=16;right[row]=0;
+            for(unsigned tile=0;tile<16;tile++){
+                unsigned offset=row*128+tile*8;
+                if(memcmp(buf+offset,previousBuffer+offset,8)!=0){if(left[row]==16)left[row]=tile;right[row]=tile;}
+            }
+            if(left[row]!=16){tiles+=right[row]-left[row]+1;++rows;}
+        }
+        if(!tiles){++displaySkipped;return;}
+        if(tiles+rows*2>=112)display.sendBuffer();
+        else for(unsigned row=0;row<8;row++)if(left[row]!=16)display.updateDisplayArea(left[row],row,right[row]-left[row]+1,1);
+        memcpy(previousBuffer,buf,sizeof(previousBuffer));
+    }
+    ++displayTransfers;uint32_t us=micros()-start;displayMicros+=us;if(us>displayPeak)displayPeak=us;
+}
+void drawFocusHome(uint32_t now){
+    display.setFont(u8g2_font_5x7_tr);display.drawStr(2,7,"Focus together");
+    uint32_t u=utcNow(),r=u&&work.focusDeadline>u?work.focusDeadline-u:0,total=work.focusMinutes*60;
+    char t[16];snprintf(t,sizeof(t),"%02lu:%02lu",(unsigned long)(r/60),(unsigned long)(r%60));
+    display.setFont(u8g2_font_10x20_tr);display.drawStr(2,33,u?t:"--:--");
+    display.setFont(u8g2_font_5x7_tr);display.drawStr(2,44,u?"Reading":"Syncing time");
+    display.drawFrame(2,48,73,5);if(u&&total>r)display.drawBox(3,49,unsigned(71ULL*(total-r)/total),3);
+    drawSprite(life.frame(now),86,13+life.sample(now).lift,life.facingLeft());
+    display.drawHLine(0,55,128);display.drawStr(2,63,"Hold: controls");display.drawStr(93,63,"2 Menu");
+}
+void weatherIcon(int x,int y,WeatherKind kind,bool day){
+    if(kind==WeatherKind::Clear){if(day){display.drawCircle(x+4,y+4,2);display.drawPixel(x+4,y);display.drawPixel(x+4,y+8);display.drawPixel(x,y+4);display.drawPixel(x+8,y+4);}else{display.drawDisc(x+4,y+4,3);display.setDrawColor(0);display.drawDisc(x+6,y+2,3);display.setDrawColor(1);}return;}
+    if(kind==WeatherKind::Fog){for(int i=1;i<8;i+=3)display.drawHLine(x,y+i,9);return;}
+    display.drawCircle(x+3,y+3,2);display.drawCircle(x+6,y+4,2);display.drawHLine(x+1,y+6,7);
+    if(kind==WeatherKind::Rain){display.drawLine(x+2,y+7,x+1,y+8);display.drawLine(x+5,y+7,x+4,y+8);display.drawLine(x+8,y+7,x+7,y+8);}
+    else if(kind==WeatherKind::Storm){display.drawLine(x+5,y+5,x+3,y+7);display.drawHLine(x+3,y+7,4);display.drawLine(x+6,y+7,x+4,y+9);}
+    else if(kind==WeatherKind::Snow){display.drawPixel(x+1,y+8);display.drawPixel(x+4,y+7);display.drawPixel(x+7,y+8);}
+}
+void drawHomeHeader(uint32_t utc){
+    char clock[8]="--:--";if(utc&&pet.zoneSet){unsigned min=unsigned((int64_t(utc)/60+pet.utcOffset+1440)%1440);snprintf(clock,sizeof(clock),"%02u:%02u",min/60,min%60);}
+    display.setFont(u8g2_font_5x7_tr);int tx=128-display.getStrWidth(clock);display.drawStr(tx,7,clock);int left=tx-3;
+    if(weatherLocation.enabled){char wx[20];if(weather.fresh(utc)){WeatherKind kind=weatherKind(weather.code);bool wet=kind==WeatherKind::Rain||kind==WeatherKind::Storm;
+        if(wet&&weather.rain<=100)snprintf(wx,sizeof(wx),"%u%%",unsigned(weather.rain));else snprintf(wx,sizeof(wx),"%dC",int(weather.temp));
+        left-=display.getStrWidth(wx);display.drawStr(left,7,wx);left-=11;weatherIcon(left,0,kind,weather.day);
+    }else{left-=15;display.drawStr(left,7,"--");}}
+    if(WiFi.status()==WL_CONNECTED&&left>6){left-=6;display.drawPixel(left+2,3);display.drawHLine(left,5,5);}
+    char name[17];snprintf(name,sizeof(name),"%s",pet.name);while(name[0]&&display.getStrWidth(name)>left-2)name[strlen(name)-1]=0;display.drawStr(0,7,name);
+}
+
+void drawBurrowHeart(int x,int y){
+    display.drawBox(x,y,2,2);
+    display.drawBox(x+4,y,2,2);
+    display.drawHLine(x-1,y+2,8);
+    display.drawHLine(x,y+4,6);
+    display.drawHLine(x+1,y+6,4);
+}
+void drawBurrowSparkle(int x,int y){
+    display.drawVLine(x,y-2,5);
+    display.drawHLine(x-2,y,5);
+    display.drawPixel(x-1,y-1);
+    display.drawPixel(x+1,y+1);
+}
+void drawBurrow(uint32_t now,bool night){
+    const uint8_t phase=uint8_t((now/420)%4);
+    const int sway=phase==1?1:phase==3?-1:0;
+    const bool twinkle=(now/320)%3!=0;
+
+    // Warm little wall, a tiny repeating wallpaper motif and a planked floor.
+    display.drawHLine(0,9,128);
+    for(int px=40;px<93;px+=13){display.drawPixel(px,12);display.drawPixel(px+1,13);}
+    display.drawHLine(0,50,128);
+    for(int px=24;px<128;px+=25)display.drawVLine(px,51,3);
+    display.drawHLine(0,54,128);
+    display.drawRFrame(28,48,72,6,2);
+    display.drawHLine(34,49,7);display.drawHLine(87,49,7);
+    drawBurrowHeart(36,47);drawBurrowHeart(87,47);
+
+    // Window: a changing little view of the world outside.
+    display.drawRFrame(3,11,33,28,3);
+    display.drawRFrame(6,14,27,22,2);
+    if(night){
+        display.drawDisc(25,19,3);
+        display.setDrawColor(0);display.drawDisc(27,17,3);display.setDrawColor(1);
+        display.drawPixel(11,19);display.drawPixel(14,22);display.drawPixel(29,29);
+        if(twinkle)drawBurrowSparkle(12,27);
+    }else{
+        display.drawCircle(25,19,3);
+        display.drawPixel(25,14);display.drawPixel(25,24);display.drawPixel(20,19);display.drawPixel(30,19);
+        display.drawLine(8,31,14,27);display.drawLine(14,27,20,31);
+        display.drawLine(20,31,25,28);display.drawLine(25,28,32,31);
+        display.drawHLine(8,32,24);
+        display.drawHLine(10,20,5);display.drawPixel(12,19);display.drawPixel(15,20);
+    }
+    display.drawVLine(19,15,20);display.drawHLine(7,25,25);
+    display.drawLine(4,12,9,19);display.drawLine(34,12,29,19);
+    display.drawVLine(6,19,12);display.drawVLine(32,19,12);
+
+    // A small framed keepsake and a plant that gently leans with the room.
+    display.drawRFrame(103,11,22,18,2);
+    drawBurrowHeart(111,17);
+    display.drawHLine(108,25,12);
+    display.drawLine(14,44,14+sway,36);
+    display.drawLine(14+sway,40,9+sway,35);
+    display.drawLine(14+sway,39,20+sway,34);
+    display.drawDisc(9+sway,35,2);display.drawDisc(20+sway,34,2);
+    display.drawPixel(15+sway,32);
+    display.drawRFrame(7,44,15,9,2);display.drawHLine(9,46,11);
+
+    // A soft bed and a little carrot toy beside the rug.
+    display.drawRFrame(101,40,26,13,3);
+    display.drawRFrame(103,42,22,7,2);
+    display.drawRFrame(104,42,8,4,2);
+    display.drawHLine(115,46,8);
+    const int toyBob=phase==0?1:0;
+    display.drawLine(91,47-toyBob,93,44-toyBob);display.drawLine(93,44-toyBob,95,47-toyBob);
+    display.drawPixel(92,43-toyBob);display.drawPixel(94,43-toyBob);
+
+    // Keep the existing unlocks and crafted decorations in their original slots.
+    if(work.equipped&1){
+        display.drawVLine(95,35,8);display.drawHLine(91,43,10);
+        display.drawTriangle(90,35,101,35,95,26);display.drawHLine(93,35,5);
+    }
+    if(work.equipped&2){
+        display.drawHLine(99,13,26);display.drawHLine(99,31,26);
+        display.drawVLine(100,14,17);display.drawVLine(124,14,17);
+        for(int bx=102;bx<121;bx+=5)display.drawFrame(bx,18,4,12);
+    }
+    if(work.equipped&4){
+        display.drawCircle(16+sway,35,2);display.drawCircle(8+sway,38,2);
+        display.drawPixel(13+sway,32);
+    }
+    if(adventure.placed&1){
+        display.drawCircle(40,17,5);display.drawPixel(40,12);
+        drawBurrowHeart(37,15);
+    }
+    if(adventure.placed&2){
+        display.drawHLine(22,43,12);display.drawHLine(23,45,10);
+        display.drawVLine(24,46,6);display.drawVLine(31,46,6);
+    }
+    if(adventure.placed&4){
+        display.drawHLine(87,11,11);
+        display.drawVLine(89,12,7);display.drawVLine(94,12,9);display.drawVLine(98,12,6);
+        display.drawCircle(89+sway,20,1);
+    }
+    if(twinkle){drawBurrowSparkle(40,34);drawBurrowSparkle(91,31);}
+}
+void drawHabitat(uint32_t now){
+    if(work.focusDeadline){drawFocusHome(now);return;}
+    bool night=nightTime();
+    bool away=adventure.active()&&!adventure.ready(utcNow())&&!work.focusDeadline;
+    if(away){
+        display.drawHLine(0,53,128);
+        if(adventure.destination==0){for(int x=5;x<128;x+=19){display.drawVLine(x,43,10);display.drawCircle(x,40,3);display.drawPixel(x,39);}}
+        else if(adventure.destination==1){for(int x=8;x<128;x+=28){display.drawTriangle(x-7,36,x,14,x+7,36);display.drawVLine(x,36,17);}}
+        else{display.drawCircle(112,17,6);for(int y=36;y<53;y+=5)for(int x=2+(y%3)*5;x<126;x+=21)display.drawHLine(x,y,10);}
+    }else{
+        drawBurrow(now,night);
+    }
+    int x=life.position(now);
+    MotionSample sample=life.sample(now);
+    // Contact shadow remains on floor as the bunny arcs above it.
+    if(sample.lift<0){int w=18+sample.lift;display.drawHLine(x+20-w/2,53,w);}
+    drawSprite(sample.frame,x,14+sample.lift,life.facingLeft());
+    display.setFont(u8g2_font_5x7_tr);
+    const char* label=away?locationName(adventure.destination):activityName(life.activity());drawHomeHeader(utcNow());
+    if(life.animation()==Clip::Sleep||life.animation()==Clip::Dream||life.animation()==Clip::SleepSigh){uint32_t t=life.phase(now);int dy=int(t/550);display.drawStr(x+29,22-dy,"z");display.drawStr(x+35,16-dy,"Z");}
+    if(life.activity()==Activity::Cuddle){int h=x+30;display.drawBox(h,12,2,2);display.drawBox(h+3,12,2,2);display.drawBox(h,14,5,1);display.drawBox(h+1,15,3,1);display.drawPixel(h+2,16);}
+    if(life.activity()==Activity::Curious)display.drawStr(x+35,15,"?");
+    if(work.focusDeadline){
+        uint32_t t=utcNow(),remain=t&&work.focusDeadline>t?work.focusDeadline-t:0;
+        char timer[26];if(!t)snprintf(timer,sizeof(timer),"Focus: syncing time");else snprintf(timer,sizeof(timer),"Focus %02lu:%02lu",(unsigned long)(remain/60),(unsigned long)(remain%60));
+        display.drawStr(0,63,timer);
+    }else if(work.focusPaused){display.drawStr(0,63,"Focus paused");}
+    else if(adventure.ready(utcNow())){display.drawStr(0,63,"Loot ready! 2x menu");}
+    else if(away){char t[26];uint32_t u=utcNow();if(u)snprintf(t,sizeof(t),"Trip %lu min left",(unsigned long)((adventure.deadline-u+59)/60));else snprintf(t,sizeof(t),"Trip: syncing time");display.drawStr(0,63,t);}
+    else{unsigned tasks=adventure.reminders.openTasks(work),habits=work.due()-work.done();char b[20];if((tasks||habits)&&uint32_t(now/5000)%2){snprintf(b,sizeof(b),"T:%u H:%u",tasks,habits);display.drawStr(0,63,b);}else display.drawStr(0,63,label);display.drawStr(93,63,"2 Menu");}
+}
+void drawNavigation(uint32_t now);
+void render(){
+    display.clearBuffer(); display.setFont(u8g2_font_5x7_tr); uint32_t now=millis();
+    if(setupMode&&!apReady){display.drawStr(0,10,"WI-FI AP FAILED");display.drawStr(0,24,"Retrying setup...");display.drawStr(0,38,"Check serial log");}
+    else if(setupMode&&qrReady&&(manualSetupView?showQR:uint32_t(now-setupViewAt)%28000<20000)){drawSetupQR();}
+    else if(setupMode){display.drawStr(0,7,"JOIN WI-FI:");display.drawStr(0,17,apName.c_str());display.drawStr(0,28,"Wi-Fi password:");display.drawStr(0,38,apPassword.c_str());display.drawStr(0,49,"Open 192.168.4.1");display.drawStr(0,60,"Web: sahoor / 1209");}
+    else if(nav.page!=Page::Home){drawNavigation(now);}
+    else {drawHabitat(now);
+        if(!work.focusDeadline&&reminderId>=0&&uint32_t(now-reminderAt)<15000){display.setDrawColor(1);display.drawRBox(0,32,128,32,2);display.setDrawColor(0);display.drawStr(3,40,reminderId>=int(WORK_SLOTS)?"HABIT REMINDER":"TASK REMINDER");char line[25];snprintf(line,sizeof(line),"%.24s",reminderText);display.drawStr(3,50,line);display.drawStr(3,61,"2x open / hold focus");display.setDrawColor(1);}
+        else if(!work.focusDeadline&&feedbackText[0]&&uint32_t(now-feedbackAt)<1800){
+            if((feedbackEffect==Effect::Celebrate||feedbackEffect==Effect::FocusDone||feedbackEffect==Effect::Knock)&&uint32_t(now-feedbackAt)<650){unsigned dt=now-feedbackAt;int spread=4+int(uiEase(dt,500,12));for(int i=0;i<3;i++){int xx=64+(i-1)*spread*2,yy=12+int((dt/90+i*3)%7);display.drawHLine(xx-1,yy,3);display.drawVLine(xx,yy-1,3);}}display.setDrawColor(1);display.drawBox(0,55,128,9);display.setDrawColor(0);char label[26];snprintf(label,sizeof(label),"%.24s",feedbackText);display.drawStr(2,63,label);display.setDrawColor(1);unsigned w=uiEase(now-feedbackAt,180,128);display.drawHLine(0,54,w);}
+        if(fsr.pressing()){unsigned w=unsigned(fsr.holdElapsed(now)*128/GestureInput::HoldTime);display.drawHLine(0,8,w>128?128:w);}
+    }
+    flushDisplay();
+}
+bool auth(bool mutation=false){
+    if(!server.authenticate(WEB_USER,WEB_PASSWORD)){server.requestAuthentication();return false;}
+    if(mutation&&server.header("X-PocketPal")!="1"){server.send(403,"application/json","{\"error\":\"header required\"}");return false;}return true;
+}
+void sendState(){
+    char json[1100];uint32_t now=millis();
+    snprintf(json,sizeof(json),"{\"happiness\":%u,\"energy\":%u,\"fullness\":%u,\"bond\":%u,\"mood\":\"%s\",\"ageMinutes\":%lu,\"saveStatus\":\"%s\",\"saveGeneration\":%lu,\"name\":\"%s\",\"xp\":%lu,\"stage\":\"%s\",\"personality\":\"%s\",\"activity\":\"%s\",\"clip\":%u,\"animationSerial\":%lu,\"phaseMs\":%lu,\"frame\":%u,\"x\":%d,\"from\":%d,\"to\":%d,\"lift\":%d,\"flip\":%s,\"night\":%s,\"hour\":%d,\"zoneSet\":%s,\"presence\":\"%s\",\"feedbackSerial\":%lu,\"feedback\":\"%s\",\"feedbackEffect\":%u}",unsigned(pet.happiness),unsigned(pet.energy),unsigned(pet.fullness),unsigned(pet.bond),moodName(pet.mood()),(unsigned long)pet.ageMinutes,(!prefsOK||saveFault)?"error":dirty?"pending":"saved",(unsigned long)saveGeneration,pet.name,(unsigned long)pet.xp,growthStage(pet),personality(pet),activityName(life.activity()),unsigned(life.animation()),(unsigned long)life.animationSerial(),(unsigned long)life.phase(now),unsigned(life.frame(now)),life.position(now),life.moveFrom(),life.moveTo(),int(life.sample(now).lift),life.facingLeft()?"true":"false",nightTime()?"true":"false",localHour(),pet.zoneSet?"true":"false",presence,(unsigned long)feedbackSerial,feedbackText,unsigned(feedbackEffect));
+    server.sendHeader("Cache-Control","no-store");server.send(200,"application/json",json);
+}
+void tickWork(){
+    const uint32_t d=localDay();
+    bool changed=work.roll(d);if(changed)for(unsigned i=0;i<WORK_SLOTS;i++)adventure.reminders.clearHabit(i);
+    const bool finished=work.finishFocus(utcNow(),d,pet);
+    life.setFocus(work.focusDeadline!=0,millis());
+    if(finished){changed=true;life.greet(millis());}
+    uint32_t now=millis(),utc=utcNow();bool reminderFired=false;
+    if(reminderId>=0&&(!adventure.reminders.pending(work,reminderId>=int(WORK_SLOTS),unsigned(reminderId)%WORK_SLOTS,d)||strcmp(reminderText,reminderId>=int(WORK_SLOTS)?work.habits[reminderId-WORK_SLOTS].title:work.tasks[reminderId].title)||(uint32_t(now-reminderAt)>=15000&&nav.page!=Page::Reminder))){reminderId=-1;reminderText[0]=0;}
+    if(!setupMode&&!work.focusDeadline&&utc&&pet.zoneSet&&reminderId<0&&nav.page==Page::Home&&(!lastReminderShown||uint32_t(now-lastReminderShown)>=60000)){
+        unsigned minute=unsigned((int64_t(utc)/60+pet.utcOffset)%1440);
+        int i=adventure.reminders.next(work,d,minute,utc);
+        if(i>=0){reminderId=i;lastReminderShown=now?now:1;std::strncpy(reminderText,i>=int(WORK_SLOTS)?work.habits[i-WORK_SLOTS].title:work.tasks[i].title,TITLE_SIZE);reminderAt=now;work.changed();changed=true;reminderFired=true;Serial.printf("[reminder] %s\n",reminderText);}
+    }
+    if(changed){dirty=true;bool saved=savePet("productivity-clock");if(finished)feedback(saved?Effect::FocusDone:Effect::Error,FeedbackSource::Ambient,saved?"Focus complete!":"Focus save pending");else if(reminderFired&&saved)feedback(Effect::Reminder,FeedbackSource::Ambient,reminderText);}
+    static bool clockSeen=false;static uint32_t tripSeen=0,fishSeen=0,plotSeen[PLOTS]={};
+    if(utc){if(clockSeen&&!setupMode){if(adventure.deadline&&utc>=adventure.deadline&&tripSeen!=adventure.deadline)feedback(Effect::Depart,FeedbackSource::Ambient,"Rabbit is back!");if(adventure.fishingDeadline&&utc>=adventure.fishingDeadline&&fishSeen!=adventure.fishingDeadline)feedback(Effect::Bite,FeedbackSource::Ambient,"A fish is biting!");for(unsigned i=0;i<PLOTS;i++)if(adventure.plots[i].deadline&&utc>=adventure.plots[i].deadline&&plotSeen[i]!=adventure.plots[i].deadline)feedback(Effect::Reminder,FeedbackSource::Ambient,"Carrots ready!");}
+    tripSeen=adventure.deadline&&utc>=adventure.deadline?adventure.deadline:0;fishSeen=adventure.fishingDeadline&&utc>=adventure.fishingDeadline?adventure.fishingDeadline:0;for(unsigned i=0;i<PLOTS;i++)plotSeen[i]=adventure.plots[i].deadline&&utc>=adventure.plots[i].deadline?adventure.plots[i].deadline:0;clockSeen=true;}
+}
+// The same operations serve OLED and Safari. Each mutation increments the shared revision.
+bool worldAction(const String& op,unsigned i,uint32_t day){
+    const uint32_t u=utcNow();bool ok=false;
+    if(op=="craft")ok=adventure.craft(i);
+    else if(op=="craftToggle")ok=adventure.toggleCraft(i);
+    else if(op=="carrotFeed")ok=adventure.feedCarrot(pet);
+    else if(op=="gameReset")ok=adventure.resetGame();
+    else if(work.today(day)){
+        if(op=="plant")ok=adventure.plant(i,u);
+        else if(op=="water")ok=adventure.water(i,u);
+        else if(op=="harvest")ok=adventure.harvest(i,u,pet);
+        else if(op=="cast")ok=adventure.cast(u,esp_random());
+        else if(op=="reel")ok=adventure.reel(u,pet);
+        else if(op=="gameStart")ok=adventure.startGame(day,esp_random());
+        else if(op=="gameRecall")ok=adventure.recall();
+        else if(op=="gameGuess")ok=adventure.guess(i,day,pet);
+    }
+    if(ok)work.changed();
+    return ok;
+}
+
+void sendWork(){
+    tickWork();
+    String json; if(!json.reserve(4900)){server.send(503,"application/json","{\"error\":\"memory\"}");return;}
+    char b[256];
+    json="{\"revision\":"+String(work.revision)+",\"day\":"+String(work.day)+",\"clockReady\":"+(work.today(localDay())?"true":"false")+",\"utc\":"+String(utcNow())+",\"coins\":"+String(pet.coins)+",\"xp\":"+String(pet.xp);
+    json+=",\"focusDeadline\":"+String(work.focusDeadline)+",\"focusMinutes\":"+String(work.focusMinutes)+",\"due\":"+String(work.due())+",\"done\":"+String(work.done())+",\"claimed\":"+(work.questClaimed?"true":"false")+",\"saveStatus\":\""+String((!prefsOK||saveFault)?"error":dirty?"pending":"saved")+"\"";
+    json+=",\"paused\":"+String(work.focusPaused)+",\"weeklyDays\":"+String(work.weeklyDays)+",\"weeklyClaimed\":"+(work.weeklyClaimed?"true":"false")+",\"owned\":"+String(work.owned)+",\"equipped\":"+String(work.equipped)+",\"reminder\":\""+String(!work.focusDeadline&&reminderText[0]&&(nav.page==Page::Reminder||uint32_t(millis()-reminderAt)<15000)?reminderText:"")+"\",\"habits\":[";
+    bool first=true;
+    for(unsigned i=0;i<WORK_SLOTS;i++){const Habit& h=work.habits[i];if(!h.title[0])continue;
+        if(!first)json+=',';first=false;
+        snprintf(b,sizeof(b),"{\"slot\":%u,\"title\":\"%s\",\"kind\":%u,\"days\":%u,\"target\":%lu,\"progress\":%lu,\"streak\":%lu,\"due\":%s,\"dueHistory\":%u,\"doneHistory\":%u,\"reminder\":%u}",i,h.title,unsigned(h.kind),unsigned(h.days),(unsigned long)h.target,(unsigned long)h.progress,(unsigned long)h.streak,scheduled(h,work.day)?"true":"false",unsigned(h.dueHistory),unsigned(h.doneHistory),unsigned(h.reminder));json+=b;
+    }
+    json+="],\"tasks\":[";first=true;
+    for(unsigned i=0;i<WORK_SLOTS;i++){const Task& t=work.tasks[i];if(!t.title[0])continue;if(!first)json+=',';first=false;
+        snprintf(b,sizeof(b),"{\"slot\":%u,\"title\":\"%s\",\"done\":%s,\"remindAt\":%lu}",i,t.title,t.done?"true":"false",(unsigned long)adventure.reminders.tasks[i].deadline);json+=b;
+    }
+    json+="],\"reminderId\":"+String(reminderId)+",\"tripDeadline\":"+String(adventure.deadline)+",\"destination\":"+String(adventure.destination)+",\"trips\":"+String(adventure.completed)+",\"brightness\":"+String(adventure.brightness)+",\"items\":[";
+    for(unsigned i=0;i<ITEMS;i++){if(i)json+=',';json+=String(adventure.items[i]);}
+    json+="],\"plots\":[";
+    for(unsigned i=0;i<PLOTS;i++){if(i)json+=',';json+="{\"deadline\":"+String(adventure.plots[i].deadline)+",\"watered\":"+(adventure.plots[i].watered?"true":"false")+"}";}
+    json+="],\"carrots\":"+String(adventure.carrots)+",\"crafted\":"+String(adventure.crafted)+",\"placed\":"+String(adventure.placed)+",\"fishingDeadline\":"+String(adventure.fishingDeadline)+",\"fish\":[";
+    for(unsigned i=0;i<FISH;i++){if(i)json+=',';json+=String(adventure.fish[i]);}
+    json+="],\"gamePhase\":"+String(adventure.gamePhase)+",\"gameIndex\":"+String(adventure.gameIndex)+",\"gameWins\":"+String(adventure.gameDay==work.day?adventure.gameWins:0)+",\"gameSymbols\":[";
+    if(adventure.gamePhase==1)for(unsigned i=0;i<3;i++){if(i)json+=',';json+=String(adventure.symbol(i));}
+    json+="]}";server.sendHeader("Cache-Control","no-store");server.send(200,"application/json",json);
+}
+bool numberArg(const char* name,uint32_t& v){
+    String a=server.arg(name);if(!a.length()||a.length()>10)return false;
+    uint64_t n=0;for(unsigned i=0;i<a.length();i++){char c=a[i];if(c<'0'||c>'9')return false;n=n*10+unsigned(c-'0');if(n>UINT32_MAX)return false;}v=uint32_t(n);return true;
+}
+
+void actionFeedback(const char* op,unsigned slot,bool ok,bool changed,bool saved,FeedbackSource source){
+    if(!ok||!saved){feedback(Effect::Error,source,!saved?"Save pending":nullptr);return;}
+    bool complete=false,special=false;
+    if(!strcmp(op,"habitProgress")&&slot<WORK_SLOTS){complete=work.habits[slot].progress==work.habits[slot].target;special=complete&&work.due()&&work.done()==work.due();}
+    else if(!strcmp(op,"gameGuess")){complete=adventure.gamePhase==3;special=adventure.gamePhase==4;}
+    else if(!strcmp(op,"reel"))special=adventure.fishingLoot==2;
+    else if(!strcmp(op,"tripCollect"))special=adventure.items[adventure.loot]==1;
+    else if(!strcmp(op,"equip"))complete=slot<3&&(work.equipped&(1u<<slot));
+    else if(!strcmp(op,"craftToggle"))complete=slot<RECIPES&&(adventure.placed&(1u<<slot));
+    Effect e=actionEffect(op,changed,ok,complete,special);
+    const char* label=nullptr;
+    if(changed){if(e==Effect::Celebrate)label=!strcmp(op,"gameGuess")?"Pattern completed!":!strcmp(op,"reel")?"Moon koi caught!":!strcmp(op,"habitProgress")?"All habits complete!":"Well done!";
+        else if(!strcmp(op,"taskFinish"))label="Task complete!";
+        else if(!strcmp(op,"habitProgress")&&complete)label="Habit complete!";
+        else if(!strcmp(op,"harvest"))label="Carrots harvested!";
+        else if(!strcmp(op,"craft"))label="Crafted!";
+        else if(!strcmp(op,"tripCollect"))label="Loot collected!";
+        else if(!strcmp(op,"reel"))label="Fish caught!";
+        else if(!strcmp(op,"gameGuess")&&special)label="Try again";
+    }
+    feedback(e,source,label);
+}
+
+void mutateWork(){
+    if(!auth(true))return;
+    if(!prefsOK){feedback(Effect::Error,FeedbackSource::Web);server.send(503,"application/json","{\"error\":\"storage unavailable\"}");return;}
+    tickWork();
+    uint32_t rev=0;if(!numberArg("rev",rev)||rev!=work.revision){server.send(409,"application/json","{\"error\":\"state changed; refresh\"}");return;}
+    const String op=server.arg("op"),title=server.arg("title");uint32_t i=0,k=0,d=0,target=0,value=0;
+    bool ok=false;const uint32_t day=localDay(),coins=pet.coins,before=work.revision;
+    if(op=="habitAdd"&&numberArg("kind",k)&&numberArg("days",d)&&numberArg("target",target))ok=work.addHabit(title.c_str(),k,d,target);
+    else if(op=="habitRemove"&&numberArg("slot",i)){ok=work.removeHabit(i);if(ok){adventure.reminders.clearHabit(i);if(reminderId==int(i+WORK_SLOTS)){reminderId=-1;reminderText[0]=0;}}}
+    else if(op=="habitProgress"&&numberArg("slot",i)&&numberArg("value",value))ok=work.progressHabit(i,value,day,pet);
+    else if(op=="taskAdd")ok=work.addTask(title.c_str());
+    else if(op=="taskRemove"&&numberArg("slot",i)){ok=work.removeTask(i);if(ok){adventure.reminders.clearTask(i);if(reminderId==int(i)){reminderId=-1;reminderText[0]=0;}}}
+    else if(op=="taskFinish"&&numberArg("slot",i))ok=work.finishTask(i,day,pet);
+    else if(op=="questClaim")ok=work.claim(day,pet);
+    else if(op=="focusStart"&&numberArg("minutes",value))ok=work.startFocus(utcNow(),day,value);
+    else if(op=="focusCancel")ok=work.cancelFocus();
+    else if(op=="focusPause")ok=work.pauseFocus(utcNow());
+    else if(op=="focusResume")ok=work.resumeFocus(utcNow(),day);
+    else if(op=="reminder"&&numberArg("slot",i)&&numberArg("value",value)){ok=work.setReminder(i,value);if(ok){adventure.reminders.clearHabit(i);work.changed();if(reminderId==int(i+WORK_SLOTS)){reminderId=-1;reminderText[0]=0;}}}
+    else if(op=="taskReminder"&&numberArg("slot",i)&&numberArg("value",value)&&(value==0||(utcNow()&&value>=utcNow()&&value-utcNow()<=366u*86400u))){ok=adventure.reminders.setTask(work,i,value);if(ok){work.changed();if(reminderId==int(i)){reminderId=-1;reminderText[0]=0;}}}
+    else if(op=="reminderSnooze"&&numberArg("slot",i)&&i<2*WORK_SLOTS&&reminderId==int(i)){ok=adventure.reminders.snooze(work,int(i),day,utcNow());if(ok){work.changed();if(reminderId==int(i)){reminderId=-1;reminderText[0]=0;}}}
+    else if(op=="reminderDismiss"&&numberArg("slot",i)&&i<2*WORK_SLOTS&&reminderId==int(i)){reminderId=-1;reminderText[0]=0;ok=true;}
+    else if(op=="history"&&numberArg("slot",i)&&numberArg("offset",k)&&numberArg("value",value)&&value<=1)ok=work.correctHistory(i,k,value!=0,day);
+    else if(op=="weeklyClaim")ok=work.claimWeekly(day,pet);
+    else if(op=="buy"&&numberArg("slot",i))ok=work.buy(i,pet);
+    else if(op=="equip"&&numberArg("slot",i)&&numberArg("value",value)&&value<=1)ok=work.equip(i,value!=0);
+    else if(op=="tripStart"&&numberArg("slot",i)){ok=work.today(day)&&adventure.start(i,utcNow(),esp_random());if(ok)work.changed();}
+    else if(op=="tripCollect"){ok=work.today(day)&&adventure.collect(utcNow(),pet);if(ok)work.changed();}
+    else if(op=="brightness"&&numberArg("value",value)&&(value==30||value==90||value==180)){adventure.brightness=uint8_t(value);display.setContrast(adventure.brightness);work.changed();ok=true;}
+    else if(op=="plant"||op=="water"||op=="harvest"||op=="craft"||op=="craftToggle"||op=="gameGuess"){if(numberArg("slot",i))ok=worldAction(op,i,day);}
+    else if(op=="carrotFeed"||op=="cast"||op=="reel"||op=="gameStart"||op=="gameRecall"||op=="gameReset")ok=worldAction(op,0,day);
+    if(!ok){feedback(Effect::Error,FeedbackSource::Web);server.send(400,"application/json","{\"error\":\"invalid action, capacity or clock unavailable\"}");return;}
+    bool changed=work.revision!=before,saved=true;if(changed){dirty=true;saved=savePet("productivity");life.setFocus(work.focusDeadline!=0,millis());if(pet.coins>coins)life.greet(millis());}
+    actionFeedback(op.c_str(),i,true,changed,saved,FeedbackSource::Web);sendWork();
+}
+
+
+struct MenuCard {char title[26],detail[26];uint8_t icon;};
+const Page ROOT_PAGES[]={Page::Care,Page::Focus,Page::Habits,Page::Tasks,Page::Quests,Page::World,Page::Bag,Page::Shop,Page::Stats,Page::Settings,Page::Network,Page::Studio,Page::Help,Page::Garden,Page::LakeGroup,Page::Workshop,Page::Fishing,Page::Aquarium,Page::Craft,Page::Games,Page::Haptics};
+const char* ROOT_NAMES[]={"Care","Focus","Habits","Tasks","Quests","Adventures","Inventory","Shop","Rabbit stats","Settings","Network","Animation studio","How to use","Garden","Lake","Workshop","Fishing","Aquarium","Crafting","Memory game","Haptics"};
+const Page LAUNCH[]={Page::RabbitGroup,Page::TodayGroup,Page::WorldGroup,Page::DeviceGroup};
+const char* LAUNCH_NAMES[]={"Rabbit","Today","World","Device"};
+const Page RABBIT_GROUP[]={Page::Care,Page::Stats,Page::Games};
+const Page TODAY_GROUP[]={Page::Focus,Page::Habits,Page::Tasks,Page::Quests};
+const Page WORLD_GROUP[]={Page::World,Page::Garden,Page::LakeGroup,Page::Workshop};
+const Page WORKSHOP_GROUP[]={Page::Bag,Page::Shop,Page::Craft};
+const Page LAKE_GROUP[]={Page::Fishing,Page::Aquarium};
+const Page DEVICE_GROUP[]={Page::Settings,Page::Network,Page::Studio,Page::Help};
+const Page* groupItems(Page p,unsigned& n){
+    switch(p){case Page::RabbitGroup:n=3;return RABBIT_GROUP;case Page::TodayGroup:n=4;return TODAY_GROUP;case Page::WorldGroup:n=4;return WORLD_GROUP;case Page::DeviceGroup:n=4;return DEVICE_GROUP;case Page::Workshop:n=3;return WORKSHOP_GROUP;case Page::LakeGroup:n=2;return LAKE_GROUP;default:n=0;return nullptr;}
+}
+const char* ROOT_HINTS[]={"Feed, pet, play, rest","Read together","Daily progress","Finish a task","Claim your rewards","Explore the world","Your discoveries","Decorate the burrow","How is your bunny?","Screen and presence","Open the web app","Preview the rabbit","One button, 3 gestures","Grow carrots","Cast and collect","Bag, shop, craft","Catch a fish","Your fish collection","Make decorations","Remember three icons","Tune feedback"};
+const char* CLIP_NAMES[]={"Breathing","Blink","Ear twitch","Sniffing","Curious","Happy","Hop","Settling down","Sleeping","Waking","Eating","Grooming","Reading","Gardening","Stretching","Yawning","Waving","Playful binky","Loafing","Looking around","Surprised","Shy","Tiny sneeze","Ear shake","Digging","Dancing","Listening","Tail wiggle","Peekaboo","Cozy flop","Double blink","Left ear perk","Right ear perk","Dreaming","Drowsy","Nuzzling","Tiny hop","Happy sway","Watching the window","Looking back","Snack break","Paw washing","Alert loaf","Turning a page","Watering pause","Cuddle rest","Sleepy loaf","Sleepy sigh","Tucking paws","Slow rise"};
+static_assert(sizeof(CLIP_NAMES)/sizeof(CLIP_NAMES[0])==uint8_t(Clip::Count),"clip names");
+unsigned listCount(Page page){return checklistCount(work,page==Page::Habits);}
+unsigned listSlot(Page page,unsigned ordinal){return checklistSlot(work,page==Page::Habits,ordinal);}
+const char* SHOP_NAMES[]={"Cozy lamp","Bookshelf","Flower pot"};
+const unsigned FOCUS_PRESETS[]={5,15,25,45,60};
+char toastText[26]={};uint32_t toastAt=0,confirmRevision=0;
+Page confirmPage=Page::Home;uint8_t confirmIndex=0;
+uint32_t shownRevision=0;Page shownPage=Page::Home;uint8_t shownIndex=0;
+struct WorkFeedback {Page page=Page::Home;unsigned slot=WORK_SLOTS;uint32_t at=0,from=0,to=0,coins=0,xp=0;bool completed=false;} workFeedback;
+void toast(const char* text,uint32_t now){snprintf(toastText,sizeof(toastText),"%s",text);toastAt=now;}
+unsigned menuCount(Page page){
+    unsigned n=0;if(groupItems(page,n))return n;
+    switch(page){case Page::Root:return 4;case Page::Care:return 4;case Page::Focus:return work.focusDeadline||work.focusPaused?2:5;
+    case Page::Habits:case Page::Tasks:return listCount(page);case Page::Quests:return 2;case Page::World:return adventure.active()?1:LOCATIONS;case Page::Bag:return ITEMS;case Page::Shop:return 3;case Page::Settings:return 4;case Page::Haptics:return 4;case Page::Reminder:return 3;case Page::Stats:return 1;case Page::Network:return 2;case Page::Studio:return uint8_t(Clip::Count);case Page::Help:return 3;case Page::Confirm:return 2;case Page::Garden:return 4;case Page::Craft:return RECIPES;case Page::Fishing:return 1;case Page::Aquarium:return 1;case Page::Games:return adventure.gamePhase==2?4:1;default:return 1;}
+}
+const char* pageName(Page page){for(unsigned i=0;i<4;i++)if(LAUNCH[i]==page)return LAUNCH_NAMES[i];for(unsigned i=0;i<sizeof(ROOT_PAGES)/sizeof(ROOT_PAGES[0]);i++)if(ROOT_PAGES[i]==page)return ROOT_NAMES[i];return page==Page::Root?"PocketPal":page==Page::Confirm?"Are you sure?":page==Page::Reminder?"Reminder":"PocketPal";}
+MenuCard card(Page page,unsigned i){
+    MenuCard c{};c.icon=0;
+    unsigned n=0;const Page* group=groupItems(page,n);
+    if(group&&i<n){for(unsigned k=0;k<sizeof(ROOT_PAGES)/sizeof(ROOT_PAGES[0]);k++)if(ROOT_PAGES[k]==group[i]){snprintf(c.title,sizeof(c.title),"%s",ROOT_NAMES[k]);snprintf(c.detail,sizeof(c.detail),"%s",ROOT_HINTS[k]);const uint8_t icons[]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,16,7,16,16,7,14,9};c.icon=icons[k];return c;}}
+    switch(page){
+    case Page::Root:snprintf(c.title,sizeof(c.title),"%s",LAUNCH_NAMES[i]);c.icon=uint8_t(i);break;
+    case Page::Care:{const char* titles[]={"Feed","Pet","Play","Rest"};const char* hints[]={"A little snack","A little love","Let's have fun","Time to relax"};snprintf(c.title,sizeof(c.title),"%s",titles[i]);snprintf(c.detail,sizeof(c.detail),"%s",hints[i]);c.icon=0;break;}
+    case Page::Focus:c.icon=1;if(work.focusDeadline||work.focusPaused){snprintf(c.title,sizeof(c.title),"%s",i?"Cancel session":work.focusDeadline?"Pause session":"Resume session");uint32_t now=utcNow(),r=work.focusPaused?work.focusPaused:now&&work.focusDeadline>now?work.focusDeadline-now:0;snprintf(c.detail,sizeof(c.detail),"%lu:%02lu remaining",(unsigned long)(r/60),(unsigned long)(r%60));}else{snprintf(c.title,sizeof(c.title),"%u minute focus",FOCUS_PRESETS[i]);snprintf(c.detail,sizeof(c.detail),"Read with your rabbit");}break;
+    case Page::Quests:c.icon=4;snprintf(c.title,sizeof(c.title),"%s",i?"Weekly quest":"Daily quest");if(i)snprintf(c.detail,sizeof(c.detail),"%u/5 %s",unsigned(work.weeklyDays),work.weeklyClaimed?"claimed":"+100 coins");else snprintf(c.detail,sizeof(c.detail),"%u/%u %s",work.done(),work.due(),work.questClaimed?"claimed":"+40 coins");break;
+    case Page::World:c.icon=5;if(adventure.active()){snprintf(c.title,sizeof(c.title),"%s",locationName(adventure.destination));if(adventure.ready(utcNow()))snprintf(c.detail,sizeof(c.detail),"2x collect loot!");else snprintf(c.detail,sizeof(c.detail),"Exploring... %lu min",(unsigned long)(utcNow()?(adventure.deadline-utcNow()+59)/60:0));}else{snprintf(c.title,sizeof(c.title),"%s",locationName(i));snprintf(c.detail,sizeof(c.detail),"%lu min / +%lu coins",(unsigned long)tripMinutes(i),(unsigned long)tripCoins(i));}break;
+    case Page::Bag:c.icon=6;snprintf(c.title,sizeof(c.title),"%s",itemName(i));snprintf(c.detail,sizeof(c.detail),"%u collected",unsigned(adventure.items[i]));break;
+    case Page::Shop:c.icon=7;snprintf(c.title,sizeof(c.title),"%s",SHOP_NAMES[i]);if(work.owned&(1<<i))snprintf(c.detail,sizeof(c.detail),"%s",work.equipped&(1<<i)?"Placed - 2x remove":"Owned - 2x place");else snprintf(c.detail,sizeof(c.detail),"%lu coins (have %lu)",(unsigned long)shopPrice(i),(unsigned long)pet.coins);break;
+    case Page::Haptics:c.icon=9;snprintf(c.title,sizeof(c.title),"%s",i==0?"Haptics":i==1?"Intensity":i==2?"Profile":"Test knock");if(i==0)snprintf(c.detail,sizeof(c.detail),"%s",hapticSettings.enabled?"On - 2x off":"Off - 2x on");else if(i==1)snprintf(c.detail,sizeof(c.detail),"%u%% - 2x cycle",unsigned(hapticSettings.intensity));else if(i==2)snprintf(c.detail,sizeof(c.detail),"%s",hapticSettings.profile==0?"Soft":hapticSettings.profile==1?"Balanced":"Expressive");else snprintf(c.detail,sizeof(c.detail),"2x preview");break;
+    case Page::Settings:c.icon=9;if(i==3){snprintf(c.title,sizeof(c.title),"Haptics");snprintf(c.detail,sizeof(c.detail),"Feedback settings");}else if(i==0){snprintf(c.title,sizeof(c.title),"Brightness");snprintf(c.detail,sizeof(c.detail),"%s - 2x cycle",adventure.brightness==30?"Dim":adventure.brightness==90?"Normal":"Bright");}else{snprintf(c.title,sizeof(c.title),"%s",i==1?"I'm home":"I'm away");snprintf(c.detail,sizeof(c.detail),"Presence: %s",presence);}break;
+    case Page::Stats:{const char* names[]={"Happiness","Energy","Fullness","Friendship"};unsigned values[]={pet.happiness,pet.energy,pet.fullness,pet.bond};c.icon=8;snprintf(c.title,sizeof(c.title),"%s",names[i]);snprintf(c.detail,sizeof(c.detail),"%u / 100",values[i]);break;}
+    case Page::Network:c.icon=10;snprintf(c.title,sizeof(c.title),"%s",i?"Web login":"Web address");if(i)snprintf(c.detail,sizeof(c.detail),"sahoor / 1209");else snprintf(c.detail,sizeof(c.detail),"%s",WiFi.localIP().toString().c_str());break;
+    case Page::Studio:c.icon=11;snprintf(c.title,sizeof(c.title),"%s",CLIP_NAMES[i]);snprintf(c.detail,sizeof(c.detail),"%s",work.focusDeadline?"Pause focus first":"2x preview on OLED");break;
+    case Page::Help:c.icon=12;snprintf(c.title,sizeof(c.title),"%s",i==0?"Tap once":i==1?"Tap twice":"Hold");snprintf(c.detail,sizeof(c.detail),"%s",i==0?"Next / pet at home":i==1?"Select / open menu":"Back / focus at home");break;
+    case Page::Craft:c.icon=7;snprintf(c.title,sizeof(c.title),"%s",recipeName(i));snprintf(c.detail,sizeof(c.detail),"%s",(adventure.crafted&(1u<<i))?(adventure.placed&(1u<<i)?"Placed - 2x remove":"Owned - 2x place"):recipeCost(i));break;
+    case Page::Confirm:c.icon=4;snprintf(c.title,sizeof(c.title),"%s",i?"Yes, confirm":"No, go back");if(confirmPage==Page::Shop)snprintf(c.detail,sizeof(c.detail),"%s: %lu coins",SHOP_NAMES[confirmIndex],(unsigned long)shopPrice(confirmIndex));else if(confirmPage==Page::Focus)snprintf(c.detail,sizeof(c.detail),"Cancel focus timer");else if(confirmPage==Page::Craft)snprintf(c.detail,sizeof(c.detail),"%s",recipeName(confirmIndex));else snprintf(c.detail,sizeof(c.detail),"%s: %lu min",locationName(confirmIndex),(unsigned long)tripMinutes(confirmIndex));break;
+    default:break;
+    }return c;
+}
+// Native OLED design system: 9px top strip, 45px content, 9px footer.
+// No oversized decorative icons. Selection is immediate; short underline grows on navigation.
+void smallIcon(unsigned k,int x,int y){
+    switch(k){
+    case 0:display.drawBox(x+1,y+2,3,3);display.drawBox(x+6,y+2,3,3);display.drawBox(x+1,y+5,8,2);display.drawHLine(x+2,y+7,6);display.drawHLine(x+3,y+8,4);display.drawHLine(x+4,y+9,2);break;
+    case 1:display.drawCircle(x+5,y+5,4);display.drawVLine(x+5,y+2,4);display.drawHLine(x+5,y+5,3);break;
+    case 2:case 3:display.drawFrame(x+1,y+1,9,9);for(int j=3;j<=7;j+=2){display.drawPixel(x+3,y+j);display.drawHLine(x+5,y+j,3);}break;
+    case 4:display.drawFrame(x+2,y+1,7,5);display.drawVLine(x+5,y+6,3);display.drawHLine(x+2,y+9,7);break;
+    case 5:display.drawTriangle(x,y+9,x+5,y+1,x+10,y+9);display.drawPixel(x+9,y+1);break;
+    case 6:display.drawRFrame(x+1,y+3,9,7,1);display.drawFrame(x+4,y+1,3,3);display.drawHLine(x+2,y+6,7);break;
+    case 7:display.drawFrame(x+1,y+4,9,6);display.drawHLine(x,y+3,11);display.drawVLine(x+5,y+6,4);break;
+    case 8:display.drawBox(x+1,y+7,2,3);display.drawBox(x+4,y+4,2,6);display.drawBox(x+7,y+1,2,9);break;
+    case 9:for(int i=0;i<3;i++){display.drawHLine(x,y+2+i*3,11);display.drawBox(x+2+i*2,y+1+i*3,2,3);}break;
+    case 10:display.drawLine(x,y+3,x+5,y);display.drawLine(x+5,y,x+10,y+3);display.drawLine(x+2,y+6,x+5,y+4);display.drawLine(x+5,y+4,x+8,y+6);display.drawPixel(x+5,y+9);break;
+    case 11:display.drawFrame(x,y+1,11,9);display.drawTriangle(x+4,y+3,x+4,y+8,x+8,y+5);break;
+    case 13:display.drawTriangle(x+1,y+9,x+3,y+3,x+8,y+6);display.drawLine(x+5,y+3,x+7,y);display.drawLine(x+6,y+4,x+10,y+2);break;
+    case 14:display.drawRFrame(x,y+3,11,7,2);display.drawHLine(x+2,y+6,4);display.drawVLine(x+4,y+4,5);display.drawPixel(x+8,y+5);display.drawPixel(x+9,y+7);break;
+    case 16:display.drawTriangle(x+1,y+5,x+5,y+1,x+5,y+9);display.drawRFrame(x+4,y+2,7,7,2);display.drawPixel(x+9,y+4);break;
+    case 15:display.drawLine(x+5,y+1,x+2,y+3);display.drawLine(x+2,y+3,x+1,y+6);display.drawLine(x+1,y+6,x+4,y+9);display.drawLine(x+4,y+9,x+8,y+8);display.drawLine(x+8,y+8,x+5,y+6);display.drawLine(x+5,y+6,x+5,y+1);break;
+    default:display.drawCircle(x+5,y+5,4);display.drawStr(x+3,y+8,"?");break;
+    }
+}
+void fitText(int x,int y,int width,const char* text){
+    char b[64];snprintf(b,sizeof(b),"%s",text);unsigned n=strlen(b);
+    if(display.getStrWidth(b)>width){
+        while(n&&display.getStrWidth(b)+display.getStrWidth("~")>width)b[--n]=0;
+        if(n<sizeof(b)-1){b[n++]='~';b[n]=0;}
+    }display.drawStr(x,y,b);
+}
+void rightText(int x,int y,const char* str){display.drawStr(x-display.getStrWidth(str),y,str);}
+void centerLine(int y,const char* str){int x=(128-display.getStrWidth(str))/2;display.drawStr(x<0?0:x,y,str);}
+void meter(int x,int y,int w,unsigned value,unsigned total){display.drawFrame(x,y,w,5);if(total&&value)display.drawBox(x+1,y+1,int((uint64_t(w-2)*(value>total?total:value))/total),3);}
+void selectedBox(int x,int y,int w,int h,bool on){if(on){display.drawBox(x,y,w,h);display.setDrawColor(0);}else display.setDrawColor(1);}
+void tile(int x,int y,int w,int h,const char* name,const char* sub,unsigned icon,bool on){
+    selectedBox(x,y,w,h,on);
+    smallIcon(icon,x+3,y+3);
+    if(on){unsigned width=uiEase(millis()-nav.changedAt,150,10);display.drawHLine(x+w-13,y+h-3,width);}
+    display.setFont(u8g2_font_5x7_tr);fitText(x+17,y+8,w-19,name);fitText(x+17,y+17,w-19,sub);
+    display.setDrawColor(1);
+}
+void checkIcon(int x,int y,CheckState state,unsigned stage=6){
+    if(state==CheckState::OffDay){display.drawHLine(x+2,y+4,5);return;}
+    display.drawFrame(x,y,9,9);
+    if(state!=CheckState::Done)return;
+    const int px[]={2,3,4,5,6,7},py[]={4,5,6,5,4,3};
+    for(unsigned i=0;i<stage&&i<6;i++)display.drawPixel(x+px[i],y+py[i]);
+}
+void thumbnail(Clip c,uint32_t now,int x,int y){
+    const AnimClip& a=clipData(c);const char* art=SPRITES[sampleClip(c,now%a.total).frame];
+    for(int yy=0;yy<20;yy++)for(int xx=0;xx<20;xx++){
+        unsigned ink=0;for(int dy=0;dy<2;dy++)for(int dx=0;dx<2;dx++)if(spriteLit(art,xx*2+dx,yy*2+dy))++ink;
+        if(ink>=2)display.drawPixel(x+xx,y+yy);
+    }
+}
+void drawChecklist(uint32_t now,unsigned count){
+    const bool habits=nav.page==Page::Habits;
+    if(!count){
+        thumbnail(Clip::Idle,now,10,20);
+        display.drawStr(38,26,habits?"No habits yet":"No tasks yet");
+        display.drawStr(38,37,"All clear here");
+        display.drawStr(38,47,"Take it easy.");
+        return;
+    }
+    unsigned first=windowStart(nav.index,count),selected=listSlot(nav.page,nav.index);
+    bool clock=work.today(localDay());
+    unsigned total=0,done=0;
+    for(unsigned i=0;i<count;i++){unsigned slot=listSlot(nav.page,i);CheckState s=checklistState(work,habits,slot);if(s!=CheckState::OffDay)++total;if(s==CheckState::Done)++done;}
+    // Top right displays completion, not navigation position.
+    char n[24];snprintf(n,sizeof(n),"%u/%u done",done,total);
+    display.setDrawColor(0);display.drawBox(70,0,58,9);display.setDrawColor(1);rightText(126,7,n);
+    for(unsigned i=first;i<count&&i<first+3;i++){
+        unsigned slot=listSlot(nav.page,i);bool on=i==nav.index;int y=11+int(i-first)*11;
+        const CheckState state=checklistState(work,habits,slot);
+        const bool feedback=workFeedback.page==nav.page&&workFeedback.slot==slot&&now-workFeedback.at<480;
+        selectedBox(0,y,125,10,on);
+        unsigned stage=state==CheckState::Done&&feedback&&workFeedback.completed?uiEase(now-workFeedback.at,220,6):6;
+        checkIcon(3,y,state,stage);
+        const char* title=habits?work.habits[slot].title:work.tasks[slot].title;
+        if(habits&&state!=CheckState::OffDay&&work.habits[slot].kind!=0){
+            const Habit& h=work.habits[slot];snprintf(n,sizeof(n),"%lu/%lu",(unsigned long)h.progress,(unsigned long)h.target);
+            int nx=123-display.getStrWidth(n);
+            fitText(16,y+8,nx-18,title);rightText(123,y+8,n);
+        }else{
+            fitText(16,y+8,106,title);
+        }
+        display.setDrawColor(1);
+    }
+    if(count>3){display.drawVLine(127,11,32);unsigned y=11+unsigned(28u*nav.index/(count-1));display.drawBox(126,y,2,3);}
+    const CheckState state=checklistState(work,habits,selected);
+    display.drawHLine(0,44,128);
+    if(!clock){display.drawStr(2,52,"Waiting for clock");return;}
+    if(habits){
+        const Habit& h=work.habits[selected];
+        if(state==CheckState::OffDay){display.drawStr(2,52,"Rest day");return;}
+        unsigned pixels=meterPixels(49,h.progress,h.target);
+        if(workFeedback.page==nav.page&&workFeedback.slot==selected&&workFeedback.to==h.progress&&now-workFeedback.at<320)
+            pixels=uiTween(meterPixels(49,workFeedback.from,h.target),pixels,now-workFeedback.at,320);
+        display.drawFrame(2,47,51,5);if(pixels)display.drawBox(3,48,pixels,3);
+        if(state==CheckState::Done)rightText(125,52,"Complete!");
+        else rightText(125,52,h.kind==2?"2x +1 min":h.kind==1?"2x +1":"2x finish");
+    }else display.drawStr(2,52,state==CheckState::Done?"Completed":"2x to finish task");
+}
+
+void plantIcon(int x,int y,unsigned stage,uint32_t now){
+    display.drawHLine(x-7,y+7,15);display.drawHLine(x-5,y+9,11);
+    if(!stage){display.drawPixel(x,y+4);return;}
+    int sway=(now/450)%2;
+    display.drawVLine(x,y+2-stage*2,6+stage*2);
+    display.drawLine(x,y+1,x-3-sway,y-1);display.drawLine(x,y-2,x+4,y-4);
+    if(stage>=3){display.drawTriangle(x-3,y+2,x+3,y+2,x,y+8);display.drawLine(x,y-4,x-4,y-7);}
+}
+void drawGarden(uint32_t now){
+    uint32_t u=utcNow();char b[32];unsigned sel=nav.index;
+    for(unsigned i=0;i<PLOTS;i++){
+        const Plot& p=adventure.plots[i];int x=2+i*31;bool on=sel==i;
+        selectedBox(x,12,29,25,on);
+        unsigned stage=!p.deadline?0:u&&u>=p.deadline?3:u&&p.deadline-u<300?2:1;
+        plantIcon(x+14,24,stage,now);display.setDrawColor(1);
+        if(on)display.drawHLine(x+2,38,25);
+    }
+    selectedBox(96,12,31,25,sel==3);smallIcon(13,106,16);snprintf(b,sizeof(b),"%u",unsigned(adventure.carrots));fitText(98,35,27,b);display.setDrawColor(1);
+    if(sel==3)snprintf(b,sizeof(b),"%s",adventure.carrots?"Feed carrot (2x)":"No carrots yet");
+    else{const Plot& p=adventure.plots[sel];if(!p.deadline)snprintf(b,sizeof(b),"Plant | %u seeds",unsigned(adventure.items[1]));else if(!u)snprintf(b,sizeof(b),"Syncing time");else if(u>=p.deadline)snprintf(b,sizeof(b),"Harvest 2 carrots!");else snprintf(b,sizeof(b),"%lu min | %s",(unsigned long)((p.deadline-u+59)/60),p.watered?"Watered":"2x water");}
+    centerLine(51,b);
+}
+void fishIcon(int x,int y,unsigned kind,bool flip=false){
+    int d=flip?-1:1;
+    display.drawRFrame(x-5-int(kind),y-3,11+2*int(kind),7,3);display.drawTriangle(x-d*5,y,x-d*9,y-4,x-d*9,y+4);display.drawPixel(x+d*3,y-1);
+    if(kind)display.drawPixel(x,y-1);
+}
+void drawLake(uint32_t now,bool tank){
+    char b[32];uint32_t u=utcNow();
+    if(tank){
+        display.drawRFrame(2,11,124,43,2);
+        for(int x=6;x<120;x+=12)display.drawPixel(x,52);
+        for(unsigned i=0;i<FISH;i++){
+            int x=17+int(i)*42,y=24+int((now/220+i*3)%5);
+            if(adventure.fish[i])fishIcon(x,y,i,(now/3200+i)%2);else display.drawStr(x-3,y+3,"-");
+            snprintf(b,sizeof(b),"%u",unsigned(adventure.fish[i]));fitText(x-13,45,30,b);
+        }
+        return;
+    }
+    for(int x=1;x<126;x+=18)display.drawHLine(x+int((now/250)%3),36,11);
+    thumbnail(Clip::Loaf,now,6,13);
+    display.drawLine(26,30,65,16);display.drawLine(65,16,65,33);
+    int bob=int((now/350)%2);display.drawBox(63,33+bob,5,3);
+    bool ready=u&&adventure.fishingDeadline&&u>=adventure.fishingDeadline;
+    if(ready){display.drawStr(72,24,"A bite!");display.drawPixel(60,30);display.drawPixel(70,30);}
+    else if(adventure.fishingDeadline){snprintf(b,sizeof(b),"%lu s",(unsigned long)(u?adventure.fishingDeadline-u:0));display.drawStr(75,24,u?b:"Syncing");}
+    centerLine(51,ready?"2x reel in":adventure.fishingDeadline?"Waiting for a bite":"2x cast your line");
+}
+void drawMemory(uint32_t now){
+    const unsigned phase=adventure.gamePhase;char b[32];
+    if(phase==1||phase==2){
+        display.drawStr(3,19,phase==1?"Remember these":"Repeat the pattern");
+        for(unsigned i=0;i<3;i++){
+            int x=14+int(i)*39;bool on=phase==2&&nav.index==i;
+            selectedBox(x-4,23,30,18,on);
+            smallIcon(phase==1?(adventure.symbol(i)==0?0:adventure.symbol(i)==1?13:16):(i==0?0:i==1?13:16),x+5,26);
+            display.setDrawColor(1);
+        }
+        if(phase==1)centerLine(51,"2x when ready");
+        else{snprintf(b,sizeof(b),"%u/3  %s",unsigned(adventure.gameIndex),nav.index==3?"2x reset":"2x choose");centerLine(51,b);}
+        return;
+    }
+    thumbnail(phase==3?Clip::Happy:phase==4?Clip::Curious:Clip::Idle,now,7,19);
+    display.drawStr(34,24,phase==3?"Well done!":phase==4?"Try again?":"Clover memory");
+    snprintf(b,sizeof(b),"Rewards %u/3 today",unsigned(adventure.gameDay==work.day?adventure.gameWins:0));fitText(34,35,92,b);
+    display.drawStr(34,47,"2x to play");
+}
+
+void drawNavigation(uint32_t now){
+    unsigned count=menuCount(nav.page);if(nav.index>=count)nav.index=0;
+    shownRevision=work.revision;shownPage=nav.page;shownIndex=nav.index;
+    display.setFont(u8g2_font_5x7_tr);display.drawStr(2,7,pageName(nav.page));
+    char n[32];snprintf(n,sizeof(n),"%u/%u",count?unsigned(nav.index)+1:0,count);rightText(126,7,n);
+    display.drawHLine(0,9,128);
+    if(nav.page==Page::Root){
+        snprintf(n,sizeof(n),"%u/%u",work.done(),work.due());
+        tile(0,11,63,21,"Rabbit","Care",0,nav.index==0);
+        tile(65,11,63,21,"Today",n,2,nav.index==1);
+        tile(0,33,63,21,"World",adventure.ready(utcNow())?"Loot!":adventure.active()?"Away":"Explore",5,nav.index==2);
+        tile(65,33,63,21,"Device","Setup",9,nav.index==3);
+    }else if(nav.page==Page::Habits||nav.page==Page::Tasks){
+        drawChecklist(now,count);
+    }else if(nav.page==Page::Garden){drawGarden(now);
+    }else if(nav.page==Page::Fishing||nav.page==Page::Aquarium){drawLake(now,nav.page==Page::Aquarium);
+    }else if(nav.page==Page::Games){drawMemory(now);
+    }else if(nav.page==Page::Reminder){
+        fitText(2,19,124,reminderText);const char* names[]={"Open checklist","Snooze 10 min","Dismiss"};for(unsigned i=0;i<3;i++){int y=22+int(i)*11;selectedBox(0,y,128,10,nav.index==i);display.drawStr(3,y+8,names[i]);display.setDrawColor(1);}
+    }else if(nav.page==Page::Haptics){
+        for(unsigned i=0;i<4;i++){MenuCard c=card(nav.page,i);int y=11+int(i)*11;bool on=nav.index==i;selectedBox(0,y,128,10,on);fitText(3,y+8,62,c.title);char v[20];if(i==0)snprintf(v,sizeof(v),"%s",hapticSettings.enabled?"ON":"OFF");else if(i==1)snprintf(v,sizeof(v),"%u%%",unsigned(hapticSettings.intensity));else if(i==2)snprintf(v,sizeof(v),"%s",hapticSettings.profile==0?"Soft":hapticSettings.profile==1?"Balanced":"Expressive");else snprintf(v,sizeof(v),"2x test");rightText(125,y+8,v);display.setDrawColor(1);}
+    }else if(nav.page==Page::Care){
+        const char* names[]={"Feed","Pet","Play","Rest"};const char* subs[]={"Snack","Love","Fun","Nap"};unsigned icons[]={13,0,14,15};
+        for(unsigned i=0;i<4;i++)tile((i%2)*65,11+(i/2)*22,63,21,names[i],subs[i],icons[i],nav.index==i);
+    }else if(nav.page==Page::RabbitGroup||nav.page==Page::TodayGroup||nav.page==Page::WorldGroup||nav.page==Page::DeviceGroup||nav.page==Page::Workshop||nav.page==Page::LakeGroup){
+        for(unsigned i=0;i<count;i++){MenuCard c=card(nav.page,i);int y=11+int(i)*11;bool on=i==nav.index;selectedBox(0,y,128,10,on);smallIcon(c.icon,3,y);fitText(17,y+8,100,c.title);if(on){unsigned d=uiEase(now-nav.changedAt,140,3);display.drawLine(120-d,y+3,123-d,y+5);display.drawLine(123-d,y+5,120-d,y+7);}display.setDrawColor(1);}
+    }else if(nav.page==Page::Stats){
+        const char* names[]={"Happy","Energy","Food","Bond"};unsigned v[]={pet.happiness,pet.energy,pet.fullness,pet.bond};
+        for(unsigned i=0;i<4;i++){int y=12+i*10;display.drawStr(2,y+7,names[i]);meter(42,y+2,60,v[i],100);snprintf(n,sizeof(n),"%u",v[i]);rightText(126,y+7,n);}
+    }else if(nav.page==Page::Focus&&(work.focusDeadline||work.focusPaused)){
+        uint32_t u=utcNow(),r=work.focusPaused?work.focusPaused:u&&work.focusDeadline>u?work.focusDeadline-u:0;
+        snprintf(n,sizeof(n),"%02lu:%02lu",(unsigned long)(r/60),(unsigned long)(r%60));
+        display.setFont(u8g2_font_9x15_tr);display.drawStr(4,28,u||work.focusPaused?n:"--:--");
+        display.setFont(u8g2_font_5x7_tr);display.drawStr(4,39,work.focusPaused?"Paused":"Reading together");
+        uint32_t total=work.focusMinutes*60;meter(4,42,70,total>r?total-r:0,total);
+        // Actual approved sprite, cropped to its 20px thumbnail so controls stay readable.
+        const char* art=SPRITES[life.frame(now)%SPRITE_COUNT];for(int y=0;y<20;y++)for(int x=0;x<20;x++)if(spriteLit(art,x*2+1,y*2+1))display.drawPixel(101+x,14+y);
+        selectedBox(77,37,50,8,nav.index==0);fitText(79,44,48,work.focusDeadline?"Pause":"Resume");display.setDrawColor(1);
+        selectedBox(77,46,50,8,nav.index==1);display.drawStr(79,53,"Cancel");display.setDrawColor(1);
+    }else if(nav.page==Page::Confirm){
+        MenuCard c=card(nav.page,nav.index);fitText(3,21,122,c.detail);
+        display.drawStr(3,31,"Choose then double tap");
+        tile(0,34,63,20,"No","Back",0,nav.index==0);tile(65,34,63,20,"Yes","Confirm",2,nav.index==1);
+    }else{
+        // Show three adjacent choices with titles and contextual details. Selected row includes a
+        // second line; neighboring rows remain visible. Long titles get measured truncation.
+        unsigned first=windowStart(nav.index,count);unsigned y=11;
+        for(unsigned i=first;i<count&&i<first+3;i++){
+            MenuCard c=card(nav.page,i);bool on=i==nav.index;unsigned height=on?21:11;
+            selectedBox(0,y,125,height,on);smallIcon(c.icon,3,y+(on?4:0));
+            fitText(17,y+8,106,c.title);
+            if(on)fitText(17,y+17,106,c.detail);
+            display.setDrawColor(1);y+=height;
+        }
+        if(count>3){display.drawVLine(127,11,43);unsigned y=11+unsigned(40u*nav.index/(count-1));display.drawBox(126,y,2,3);}
+        if(nav.page==Page::Bag&&count==0)display.drawStr(4,30,"No discoveries yet");
+    }
+    display.setFont(u8g2_font_5x7_tr);display.setDrawColor(1);
+    if(toastText[0]&&now-toastAt<1800){display.drawBox(0,55,128,9);display.setDrawColor(0);centerLine(62,toastText);display.setDrawColor(1);}
+    else {display.drawHLine(0,55,128);if(!count)centerLine(63,"Hold Back");else if(nav.page==Page::Stats||nav.page==Page::Aquarium)centerLine(63,"2 OK / Hold Back");else{display.drawStr(2,63,"1 Next");rightText(65,63,"2 OK");rightText(126,63,"Hold Back");}}
+    if(fsr.pressing()){unsigned w=unsigned(fsr.holdElapsed(now)*128/GestureInput::HoldTime);display.drawHLine(0,54,w>128?128:w);}
+    else if(fsr.waiting()){display.drawBox(0,53,2,2);display.drawBox(4,53,2,2);}
+    else if(now-nav.changedAt<160){unsigned w=uiEase(now-nav.changedAt,160,32);display.drawHLine(0,10,w);}
+}
+void persistMenu(bool ok,uint32_t before,uint32_t coins,uint32_t now){
+    if(!ok){toast(!work.today(localDay())?"Sync clock / web app":"Not available yet",now);return;}
+    if(work.revision!=before){dirty=true;bool saved=savePet("button");life.setFocus(work.focusDeadline!=0,millis());if(pet.coins>coins)life.greet(millis());toast(saved?"Saved!":"Save pending",millis());}
+    else toast("Already done",now);
+}
+void executeMenu(Page page,unsigned i,uint32_t now,bool confirmed=false){
+    if(page==Page::Habits||page==Page::Tasks){i=listSlot(page,i);if(i==WORK_SLOTS)return;}
+    const uint32_t before=work.revision,coins=pet.coins,xp=pet.xp,day=localDay();bool ok=false;
+    uint32_t oldProgress=page==Page::Habits?work.habits[i].progress:0;
+    if(page==Page::Reminder){int id=reminderId;bool habit=id>=int(WORK_SLOTS);unsigned slot=id<0?WORK_SLOTS:unsigned(id)%WORK_SLOTS;if(!adventure.reminders.pending(work,habit,slot,day)){reminderId=-1;reminderText[0]=0;nav.enter(Page::Home,now);feedback(Effect::Soft);return;}if(i==1){if(!prefsOK||!adventure.reminders.snooze(work,id,day,utcNow())){toast("Cannot snooze",now);feedback(Effect::Error);return;}work.changed();dirty=true;bool saved=savePet("snooze");feedback(saved?Effect::Click:Effect::Error);}else feedback(i==0?Effect::Click:Effect::Soft);reminderId=-1;reminderText[0]=0;if(i==0){Page dest=habit?Page::Habits:Page::Tasks;unsigned ordinal=0;for(unsigned k=0;k<slot;k++)if(habit?work.habits[k].title[0]:work.tasks[k].title[0])++ordinal;nav.enter(Page::Home,now);nav.push(dest,now,ordinal);}else nav.enter(Page::Home,now);return;}
+    if(page==Page::Root){nav.push(LAUNCH[i],now);feedback(Effect::Click);return;}
+    unsigned groupSize=0;const Page* children=groupItems(page,groupSize);if(children&&i<groupSize){Page dest=children[i];nav.push(dest,now,dest==Page::Focus&&!work.focusDeadline&&!work.focusPaused?2:0);feedback(Effect::Click);return;}
+    if(page==Page::Care){static const Action a[]={Action::Feed,Action::Pet,Action::Play,Action::Rest};if(applyAction(a[i],now))nav.enter(Page::Home,now);else toast("Give bunny a moment",now);return;}
+    if(page==Page::Stats||page==Page::Aquarium){nav.back(now);feedback(Effect::Soft);return;}
+    if(page==Page::Help||page==Page::Bag||page==Page::Network){toast("Tap next / hold back",now);feedback(Effect::Soft);return;}
+    if(page==Page::Studio){if(work.focusDeadline){toast("Pause focus first",now);feedback(Effect::Error);return;}life.preview(Clip(i),now);nav.enter(Page::Home,now);feedback(Effect::Click);return;}
+    if(page==Page::Settings&&i==3){nav.push(Page::Haptics,now);feedback(Effect::Click);return;}
+    if(page==Page::Haptics){if(i==3){if(!feedback(Effect::Knock,FeedbackSource::Preview))toast("Preview unavailable",now);else toast("Preview requested",now);return;}HapticSettings s=hapticSettings;if(i==0)s.enabled=!s.enabled;else if(i==1)s.intensity=s.intensity>=100?25:s.intensity<50?50:s.intensity<75?75:100;else s.profile=(s.profile+1)%3;if(!s.enabled){hapticSettings=s;hapticApply();}if(saveHapticSettings(s)){hapticSettings=s;hapticApply();toast("Haptics saved",now);}else toast("Save failed",now);return;}
+    if(!prefsOK){toast("Storage unavailable",now);feedback(Effect::Error);return;}
+    if(!confirmed&&((page==Page::Shop&&!(work.owned&(1<<i)))||(page==Page::Focus&&(work.focusDeadline||work.focusPaused)&&i==1)||(page==Page::World&&!adventure.active())||(page==Page::Craft&&!(adventure.crafted&(1u<<i))&&adventure.canCraft(i)))){confirmPage=page;confirmIndex=uint8_t(i);confirmRevision=work.revision;nav.confirm(now);feedback(Effect::Click);return;}
+    const char* op="setting";
+    switch(page){
+    case Page::Focus:op=(work.focusDeadline||work.focusPaused)?(i==1?"focusCancel":work.focusDeadline?"focusPause":"focusResume"):"focusStart";if(work.focusDeadline||work.focusPaused){if(i==1)ok=work.cancelFocus();else ok=work.focusDeadline?work.pauseFocus(utcNow()):work.resumeFocus(utcNow(),day);}else if(i<5&&!confirmed)ok=work.startFocus(utcNow(),day,FOCUS_PRESETS[i]);break;
+    case Page::Habits:op="habitProgress";if(i<WORK_SLOTS){const Habit& h=work.habits[i];if(h.title[0]&&h.progress<h.target)ok=work.progressHabit(i,h.progress+1,day,pet);else if(checklistState(work,true,i)==CheckState::Done){toast("Already complete",now);feedback(Effect::Soft);return;}}break;
+    case Page::Tasks:op="taskFinish";if(i<WORK_SLOTS)ok=work.finishTask(i,day,pet);break;
+    case Page::Quests:op=i?"weeklyClaim":"questClaim";ok=i?work.claimWeekly(day,pet):work.claim(day,pet);break;
+    case Page::World:op=adventure.active()?"tripCollect":"tripStart";if(adventure.active()){ok=work.today(day)&&adventure.collect(utcNow(),pet);}else if(confirmed)ok=work.today(day)&&adventure.start(i,utcNow(),esp_random());if(ok)work.changed();break;
+    case Page::Garden:op=i==3?"carrotFeed":!adventure.plots[i].deadline?"plant":utcNow()&&utcNow()>=adventure.plots[i].deadline?"harvest":"water";ok=worldAction(op,i,day);break;
+    case Page::Craft:op=adventure.crafted&(1u<<i)?"craftToggle":"craft";ok=adventure.crafted&(1u<<i)?worldAction("craftToggle",i,day):confirmed&&worldAction("craft",i,day);break;
+    case Page::Fishing:op=adventure.fishingDeadline?"reel":"cast";ok=worldAction(op,0,day);break;
+    case Page::Games:op=adventure.gamePhase==1?"gameRecall":adventure.gamePhase==2?(i==3?"gameReset":"gameGuess"):"gameStart";if(adventure.gamePhase==1)ok=worldAction("gameRecall",0,day);else if(adventure.gamePhase==2)ok=worldAction(i==3?"gameReset":"gameGuess",i,day);else ok=worldAction("gameStart",0,day);if(ok)nav.index=0;break;
+    case Page::Shop:op=work.owned&(1<<i)?"equip":"buy";ok=work.owned&(1<<i)?work.equip(i,!(work.equipped&(1<<i))):confirmed&&work.buy(i,pet);break;
+    case Page::Settings:if(i==0){adventure.brightness=adventure.brightness==30?90:adventure.brightness==90?180:30;display.setContrast(adventure.brightness);work.changed();ok=true;}else{presence=i==1?"Home":"Away";presenceAt=millis();if(i==1)life.greet(now);toast("Presence updated",now);feedback(i==1?Effect::Heartbeat:Effect::Soft);return;}break;
+    default:break;
+    }
+    persistMenu(ok,before,coins,now);
+    actionFeedback(op,i,ok,work.revision!=before,!saveFault,FeedbackSource::Button);
+    if(ok&&before!=work.revision&&(page==Page::Habits||page==Page::Tasks)){
+        workFeedback.page=page;workFeedback.slot=i;workFeedback.at=millis();
+        workFeedback.from=oldProgress;workFeedback.to=page==Page::Habits?work.habits[i].progress:1;
+        workFeedback.completed=checklistState(work,page==Page::Habits,i)==CheckState::Done;
+        workFeedback.coins=pet.coins-coins;workFeedback.xp=pet.xp-xp;
+        if(!dirty&&!saveFault&&workFeedback.completed){char reward[26];if(workFeedback.coins||workFeedback.xp)snprintf(reward,sizeof(reward),"+%lu coins +%lu XP",(unsigned long)workFeedback.coins,(unsigned long)workFeedback.xp);else snprintf(reward,sizeof(reward),"Nicely done!");toast(reward,millis());}
+        else if(!dirty&&!saveFault)toast("Progress saved",millis());
+    }
+    if(ok&&(page==Page::Garden||page==Page::Fishing||page==Page::Games||page==Page::Craft)&&!dirty&&!saveFault){if(pet.coins>coins){char reward[26];snprintf(reward,sizeof(reward),"+%lu coins +%lu XP",(unsigned long)(pet.coins-coins),(unsigned long)(pet.xp-xp));toast(reward,millis());}else if(page==Page::Garden)toast(i==3?"Yummy carrot!":adventure.plots[i].deadline?(adventure.plots[i].watered?"Watered!":"Seed planted"):"Harvested!",millis());else if(page==Page::Craft)toast("Decoration saved",millis());}
+    if(ok&&page==Page::Focus&&work.focusDeadline)nav.enter(Page::Home,now);
+    else if(ok&&page==Page::World&&adventure.active())nav.enter(Page::Home,now);
+}
+void navigate(Gesture g,uint32_t now){
+    nav.lastInput=now;toastText[0]=0;
+    if(nav.page==Page::Home){if(g==Gesture::Tap)applyAction(Action::Pet,now);else if(g==Gesture::Hold){nav.push(Page::Focus,now,work.focusDeadline||work.focusPaused?0:2);feedback(Effect::Knock);}else{nav.push(!work.focusDeadline&&reminderId>=0&&uint32_t(now-reminderAt)<15000?Page::Reminder:Page::Root,now);feedback(Effect::Click);}return;}
+    if(g==Gesture::Hold){nav.back(now);feedback(nav.page==Page::Home?Effect::Soft:Effect::Knock);return;}
+    unsigned count=menuCount(nav.page);if(nav.index>=count)nav.index=0;
+    if(!count){feedback(Effect::Soft);return;}
+    if(g==Gesture::Tap){bool wrap=nav.index+1==count;nav.next(count,now);if(!hapticSettings.instant)feedback(count==1?Effect::Soft:wrap?Effect::Munch:Effect::Tick);return;}
+    if(g!=Gesture::Double)return;
+    if(nav.page==Page::Confirm){if(shownPage!=nav.page||shownIndex!=nav.index){return;}bool yes=nav.index==1;nav.back(now);if(!yes)feedback(Effect::Soft);if(yes){if(confirmRevision!=work.revision){toast("Changed - try again",now);feedback(Effect::Error);return;}executeMenu(confirmPage,confirmIndex,now,true);}return;}
+    if(shownPage!=nav.page||shownIndex!=nav.index||shownRevision!=work.revision){toast("Updated - select again",now);feedback(Effect::Error);return;}
+    executeMenu(nav.page,nav.index,now);
+}
+
+void sendHaptics(){
+    const auto& s=hapticSettings;char b[350];snprintf(b,sizeof(b),"{\"ready\":%s,\"enabled\":%s,\"web\":%s,\"ambient\":%s,\"quiet\":%s,\"instant\":%s,\"intensity\":%u,\"profile\":%u,\"kick\":%u,\"center\":%u,\"amplitude\":%u}",hapticReady?"true":"false",s.enabled?"true":"false",s.web?"true":"false",s.ambient?"true":"false",s.quiet?"true":"false",s.instant?"true":"false",unsigned(s.intensity),unsigned(s.profile),unsigned(s.kick),unsigned(s.center),unsigned(s.amplitude));server.sendHeader("Cache-Control","no-store");server.send(200,"application/json",b);
+}
+void sendWeather(){
+    char b[360];bool fresh=weatherLocation.enabled&&weather.fresh(utcNow());
+    snprintf(b,sizeof(b),"{\"enabled\":%s,\"ready\":%s,\"fresh\":%s,\"lat\":%.4f,\"lon\":%.4f,\"temp\":%d,\"code\":%u,\"rain\":%u,\"day\":%s,\"fetched\":%lu,\"generation\":%lu}",weatherLocation.enabled?"true":"false",weatherReady?"true":"false",fresh?"true":"false",weatherLocation.lat/10000.0,weatherLocation.lon/10000.0,int(weather.temp),unsigned(weather.code),unsigned(weather.rain),weather.day?"true":"false",(unsigned long)weather.fetched,(unsigned long)weatherLocation.generation);server.sendHeader("Cache-Control","no-store");server.send(200,"application/json",b);
+}
+void routes(){
+    const char* headers[]={"X-PocketPal"};server.collectHeaders(headers,1);
+    server.on("/",HTTP_GET,[]{if(auth()){server.sendHeader("Cache-Control","no-store");server.send_P(200,"text/html; charset=utf-8",PORTAL);}});
+    server.on("/api/weather",HTTP_GET,[]{if(auth())sendWeather();});
+    server.on("/api/weather-sync",HTTP_POST,[]{if(!auth(true))return;uint32_t gen=0,temp=0,code=0,rain=0,day=0;if(!weatherLocation.enabled||!utcNow()||weather.fresh(utcNow())||!numberArg("generation",gen)||gen!=weatherLocation.generation||!numberArg("temp",temp)||temp>155||!numberArg("code",code)||code>99||weatherKind(code)==WeatherKind::Unknown||!numberArg("rain",rain)||(rain>100&&rain!=255)||!numberArg("day",day)||day>1){server.send(400,"application/json","{\"error\":\"invalid weather snapshot\"}");return;}weather.temp=int16_t(int(temp)-90);weather.code=uint8_t(code);weather.rain=uint8_t(rain);weather.day=day;weather.fetched=utcNow();weather.generation=gen;sendWeather();});
+    server.on("/api/weather",HTTP_POST,[]{if(!auth(true))return;uint32_t on=0,lat=0,lon=0;if(!prefsOK||!numberArg("enabled",on)||on>1||!numberArg("lat",lat)||lat>1800000||!numberArg("lon",lon)||lon>3600000){server.send(400,"application/json","{\"error\":\"invalid location\"}");return;}int32_t la=int32_t(lat)-900000,lo=int32_t(lon)-1800000;if(!prefs.putBool("weather-on",false)||!prefs.putInt("weather-lat",la)||!prefs.putInt("weather-lon",lo)||!prefs.putBool("weather-on",on!=0)){server.send(503,"application/json","{\"error\":\"location save failed\"}");return;}weatherLocation.enabled=on;weatherLocation.lat=la;weatherLocation.lon=lo;++weatherLocation.generation;weather=WeatherData{};weatherAttempt=0;sendWeather();});
+    server.on("/api/haptics",HTTP_GET,[]{if(auth())sendHaptics();});
+    server.on("/api/haptics",HTTP_POST,[]{if(!auth(true))return;uint32_t e=0,w=0,a=0,q=0,i=0,p=0,k=0,c=0,amp=0,instant=0;
+        if(!numberArg("enabled",e)||e>1||!numberArg("web",w)||w>1||!numberArg("ambient",a)||a>1||!numberArg("quiet",q)||q>1||!numberArg("instant",instant)||instant>1||!numberArg("intensity",i)||i<10||i>100||!numberArg("profile",p)||p>2||!numberArg("kick",k)||(k!=20&&k!=40&&k!=60)||!numberArg("center",c)||c<1400||c>1600||!numberArg("amplitude",amp)||amp<50||amp>400){server.send(400,"application/json","{\"error\":\"invalid calibration\"}");return;}
+        HapticSettings s;s.enabled=e;s.web=w;s.ambient=a;s.quiet=q;s.instant=instant;s.intensity=i;s.profile=p;s.kick=k;s.center=c;s.amplitude=amp;if(!s.enabled){hapticSettings=s;hapticApply();}if(!saveHapticSettings(s)){server.send(503,"application/json","{\"error\":\"settings save failed\"}");return;}hapticSettings=s;hapticApply();sendHaptics();});
+    server.on("/api/haptic-preview",HTTP_POST,[]{if(!auth(true))return;uint32_t i=0;if(!numberArg("effect",i)||!i||i>=unsigned(Effect::Count)||!hapticReady||!hapticSettings.enabled||work.focusDeadline){server.send(400,"application/json","{\"error\":\"preview unavailable\"}");return;}if(!feedback(Effect(i),FeedbackSource::Preview)){server.send(429,"application/json","{\"error\":\"feedback busy\"}");return;}sendHaptics();});
+    server.on("/api/state",HTTP_GET,[]{if(auth())sendState();});
+    server.on("/api/productivity",HTTP_GET,[]{if(auth())sendWork();});
+    server.on("/api/productivity",HTTP_POST,mutateWork);
+    server.on("/api/animation",HTTP_GET,[]{if(!auth())return;server.sendHeader("Cache-Control","no-store");server.send(200,"application/json",ANIMATION_JSON);});
+    server.on("/api/art",HTTP_GET,[]{if(!auth())return;String id=server.arg("id");if(id.length()>3||!id.length()||strspn(id.c_str(),"0123456789")!=id.length()||id.toInt()>=SPRITE_COUNT){server.send(400,"text/plain","Invalid sprite");return;}server.sendHeader("Cache-Control","no-store");server.send(200,"text/plain",SPRITES[id.toInt()]);});
+    server.on("/api/clip",HTTP_GET,[]{if(!auth())return;String id=server.arg("id");if(id.length()>2||!id.length()||strspn(id.c_str(),"0123456789")!=id.length()||id.toInt()>=uint8_t(Clip::Count)){server.send(400,"text/plain","Invalid clip");return;}
+        const AnimClip& clip=clipData(Clip(id.toInt()));String body;if(!body.reserve(clip.count*SPRITE_BYTES+1)){server.send(503,"text/plain","Memory low");return;}
+        for(unsigned i=0;i<clip.count;i++)body+=SPRITES[clip.steps[i].frame];
+        server.sendHeader("Cache-Control","no-store");server.send(200,"text/plain",body);
+    });
+    server.on("/api/preview",HTTP_POST,[]{if(!auth(true))return;String id=server.arg("id");if(setupMode||work.focusDeadline||id.length()>2||!id.length()||strspn(id.c_str(),"0123456789")!=id.length()||id.toInt()>=uint8_t(Clip::Count)){server.send(400,"application/json","{\"error\":\"invalid preview\"}");return;}life.preview(Clip(id.toInt()),millis());feedback(Effect::Click,FeedbackSource::Web);sendState();});
+    server.on("/api/profile",HTTP_POST,[]{if(!auth(true))return;String n=server.arg("name"),z=server.arg("offset");char* tail=nullptr;long offset=strtol(z.c_str(),&tail,10);
+        if(!Pet::validName(n.c_str())||!z.length()||!tail||*tail||offset< -720||offset>840){server.send(400,"application/json","{\"error\":\"invalid name or timezone\"}");return;}
+        Pet old=pet;memset(pet.name,0,sizeof(pet.name));memcpy(pet.name,n.c_str(),n.length());pet.utcOffset=int16_t(offset);pet.zoneSet=true;
+        if(!samePet(old,pet))dirty=true;bool saved=!dirty||savePet("profile");feedback(saved?Effect::Click:Effect::Error,FeedbackSource::Web);sendState();
+    });
+    server.on("/api/presence",HTTP_POST,[]{if(!auth(true))return;String v=server.arg("state");if(v=="home"){presence="Home";life.greet(millis());}else if(v=="away")presence="Away";else if(v=="unknown")presence="Unknown";else{server.send(400,"application/json","{\"error\":\"invalid presence\"}");return;}presenceAt=millis();feedback(v=="home"?Effect::Heartbeat:Effect::Soft,FeedbackSource::Web);sendState();});
+    server.on("/api/action",HTTP_POST,[]{if(!auth(true))return;String a=server.arg("action");Action action;if(a=="feed")action=Action::Feed;else if(a=="pet")action=Action::Pet;else if(a=="play")action=Action::Play;else if(a=="rest")action=Action::Rest;else{server.send(400,"application/json","{\"error\":\"unknown action\"}");return;}uint32_t now=millis();if(!applyAction(action,now,FeedbackSource::Web)){server.send(429,"application/json","{\"error\":\"slow down\"}");return;}sendState();});
+    server.on("/api/wifi",HTTP_POST,[]{if(!auth(true))return;if(!prefsOK){server.send(503,"application/json","{\"error\":\"storage unavailable\"}");return;}String s=server.arg("ssid"),p=server.arg("password");if(s.length()<1||s.length()>32||p.length()>63||(p.length()>0&&p.length()<8)){server.send(400,"application/json","{\"error\":\"invalid wifi\"}");return;}if(prefs.putString("wifi-pass",p)!=p.length()||prefs.putString("ssid",s)!=s.length()){server.send(500,"application/json","{\"error\":\"save failed\"}");return;}if(dirty&&!savePet("wifi-restart")){server.send(503,"application/json","{\"error\":\"pet save failed; retry\"}");return;}feedback(Effect::Click,FeedbackSource::Web);server.send(200,"application/json","{\"ok\":true}");restarting=true;restartAt=millis();});
+    server.onNotFound([]{server.send(404,"text/plain","Not found");});server.begin();
+}
+// Start a visible, password-protected recovery AP. Never report success until the driver does.
+bool startSetupAP(){
+    setupMode=true; apReady=false;
+    Serial.println("[wifi] Starting setup access point");
+    WiFi.mode(WIFI_OFF); delay(150);
+    if(!WiFi.mode(WIFI_AP)){Serial.println("[wifi] AP mode failed");return false;}
+    delay(150);
+    bool powerOK=WiFi.setTxPower(POCKETPAL_WIFI_TX_POWER);
+    Serial.printf("[wifi] TX power configuration %s; actual=%d quarter-dBm\n",powerOK?"OK":"FAILED",int(WiFi.getTxPower()));
+    IPAddress ip(192,168,4,1), mask(255,255,255,0);
+    if(!WiFi.softAPConfig(ip,ip,mask)){Serial.println("[wifi] AP IP configuration failed");return false;}
+    if(!WiFi.softAP(apName.c_str(),apPassword.c_str(),POCKETPAL_WIFI_CHANNEL,0,2)){Serial.println("[wifi] softAP failed");return false;}
+    apReady=true;manualSetupView=false;showQR=true;setupViewAt=millis();buildWifiQR();
+    wifi_config_t cfg{};
+    esp_err_t err=esp_wifi_get_config(WIFI_IF_AP,&cfg);
+    Serial.printf("[wifi] AP ready: %s, IP %s, requested channel %d, BSSID %s\n",apName.c_str(),WiFi.softAPIP().toString().c_str(),POCKETPAL_WIFI_CHANNEL,WiFi.softAPmacAddress().c_str());
+    if(err==ESP_OK)Serial.printf("[wifi] Driver config: channel=%u hidden=%u auth=%d beacon=%u ms\n",unsigned(cfg.ap.channel),unsigned(cfg.ap.ssid_hidden),int(cfg.ap.authmode),unsigned(cfg.ap.beacon_interval));
+    else Serial.printf("[wifi] Driver config read failed: %d\n",int(err));
+    return true;
+}
+void setup(){
+    Serial.begin(115200);delay(750);
+    // Passive two-lead FSR only. Sense is weakly pulled high; return can only sink.
+    pinMode(POCKETPAL_FSR_SENSE,INPUT_PULLUP);
+    pinMode(POCKETPAL_FSR_RETURN,OUTPUT_OPEN_DRAIN);digitalWrite(POCKETPAL_FSR_RETURN,LOW);
+    Serial.printf("\n[PocketPal] Boot; reset reason=%d, free heap=%lu\n",int(esp_reset_reason()),(unsigned long)ESP.getFreeHeap());
+    Serial.println("[boot] Initializing OLED");display.setBusClock(POCKETPAL_I2C_HZ);display.begin();display.setContrast(90);
+    Serial.println("[boot] Opening preferences");prefsOK=prefs.begin("pocketpal",false);if(prefsOK){loadPet();loadHapticSettings();apPassword=prefs.getString("admin","");ssid=prefs.getString("ssid","");wifiPass=prefs.getString("wifi-pass","");}
+    else {saveFault=true;Serial.println("[boot] Preferences unavailable; setup will not persist");}
+    display.setContrast(adventure.brightness);
+    if(apPassword.length()!=16){char b[17];snprintf(b,sizeof(b),"%08lx%08lx",(unsigned long)esp_random(),(unsigned long)esp_random());apPassword=b;if(prefsOK)prefs.putString("admin",apPassword);}
+    char name[24];snprintf(name,sizeof(name),"PocketPal-%04X",unsigned(ESP.getEfuseMac()&0xffff));apName=name;
+    WiFi.persistent(false);
+    if(ssid.length()){
+        Serial.println("[wifi] Saved network found; trying station mode");
+        WiFi.mode(WIFI_STA);WiFi.setTxPower(POCKETPAL_WIFI_TX_POWER);WiFi.begin(ssid.c_str(),wifiPass.c_str());uint32_t start=millis();while(WiFi.status()!=WL_CONNECTED&&uint32_t(millis()-start)<15000){display.clearBuffer();display.setFont(u8g2_font_5x7_tr);display.drawStr(0,20,"Connecting Wi-Fi...");display.sendBuffer();delay(250);}
+    }
+    if(WiFi.status()!=WL_CONNECTED){Serial.printf("[wifi] No station connection; status=%d\n",int(WiFi.status()));startSetupAP();}
+    else{MDNS.begin("pocketpal");MDNS.addService("http","tcp",80);Serial.printf("[wifi] Home Wi-Fi connected: %s (setup AP off)\n",WiFi.localIP().toString().c_str());}
+    if(esp_reset_reason()==ESP_RST_BROWNOUT||!prefsOK){hapticSettings.enabled=false;Serial.println("[haptic] disabled after brownout");}
+    hapticBegin();weatherBegin();life.begin(millis(),esp_random());life.setFocus(work.focusDeadline!=0,millis());routes();lastMinute=lastSave=lastRetry=millis();render();nextFrameUs=micros()+POCKETPAL_FRAME_US;
+}
+void loop(){
+    server.handleClient();uint32_t now=millis();pollFSR(now);now=millis();
+    if(!clockStarted&&WiFi.status()==WL_CONNECTED){configTime(0,0,"pool.ntp.org","time.nist.gov");clockStarted=true;}
+    if(uint32_t(now-presenceAt)>=12u*60u*60u*1000u){presence="Unknown";presenceAt=now;}
+    tickWork();tickWeather();
+    nav.tick(millis());
+    life.tick(pet,millis(),nightTime());
+    if(uint32_t(now-lastDiagnostic)>=5000){lastDiagnostic=now;Serial.printf("[animation] frames=%lu transfers=%lu unchanged=%lu avg_us=%lu peak_us=%lu missed=%lu bus=%lu\n",(unsigned long)displayFrames,(unsigned long)displayTransfers,(unsigned long)displaySkipped,(unsigned long)(displayTransfers?displayMicros/displayTransfers:0),(unsigned long)displayPeak,(unsigned long)missedFrames,(unsigned long)POCKETPAL_I2C_HZ);missedFrames=0;displayFrames=displayTransfers=displaySkipped=displayMicros=displayPeak=0;Serial.printf("[status] uptime=%lus heap=%lu mode=%d STA=%d AP=%s clients=%u IP=%s\n",(unsigned long)(now/1000),(unsigned long)ESP.getFreeHeap(),int(WiFi.getMode()),int(WiFi.status()),apReady?"ready":"off",unsigned(WiFi.softAPgetStationNum()),(setupMode?WiFi.softAPIP():WiFi.localIP()).toString().c_str());}if(restarting&&uint32_t(now-restartAt)>1000){hapticSettings.enabled=false;hapticApply();ESP.restart();}
+    if(uint32_t(now-lastMinute)>=60000){lastMinute+=60000;pet.minute();dirty=true;}
+    if(dirty&&uint32_t(millis()-lastSave)>=(saveFault?5000u:60000u))savePet(saveFault?"retry":"periodic");
+    if(setupMode){
+        if(!apReady&&uint32_t(now-lastRetry)>=10000){startSetupAP();lastRetry=millis();}
+    }else if(WiFi.status()!=WL_CONNECTED){
+        if(!disconnected){disconnected=true;disconnectedAt=now;Serial.println("[wifi] Station disconnected");}
+        if(uint32_t(now-disconnectedAt)>=60000){Serial.println("[wifi] Falling back to setup AP");startSetupAP();lastRetry=millis();}
+        else if(uint32_t(now-lastRetry)>=15000){lastRetry=now;WiFi.reconnect();}
+    }else{disconnected=false;}
+    const uint32_t us=micros();
+    if(int32_t(us-nextFrameUs)>=0){
+        const uint32_t late=us-nextFrameUs,slots=late/POCKETPAL_FRAME_US;
+        missedFrames+=slots;nextFrameUs+=(slots+1)*POCKETPAL_FRAME_US;render();
+    }
+    delay(1);
+}
