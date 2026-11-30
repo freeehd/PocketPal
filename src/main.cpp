@@ -24,7 +24,7 @@
 #include "ServoDriver.h"
 #include "Weather.h"
 #include <esp_http_client.h>
-#include <esp_crt_bundle.h>
+#include "WeatherCA.h"
 #include <cJSON.h>
 #include <math.h>
 #include <freertos/FreeRTOS.h>
@@ -149,10 +149,9 @@ esp_err_t weatherHttp(esp_http_client_event_t* e){
     if(e->event_id==HTTP_EVENT_ON_DATA){auto* b=static_cast<WeatherBuffer*>(e->user_data);if(e->data_len<0||size_t(e->data_len)>=sizeof(b->data)-b->len){b->overflow=true;return ESP_FAIL;}memcpy(b->data+b->len,e->data,e->data_len);b->len+=e->data_len;b->data[b->len]=0;}return ESP_OK;
 }
 bool fetchWeather(const WeatherLocation& loc,WeatherData& out){
-#if CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
     char url[380];snprintf(url,sizeof(url),"https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,weather_code,is_day&hourly=precipitation_probability&forecast_hours=4&timezone=GMT&timeformat=unixtime",loc.lat/10000.0,loc.lon/10000.0);
     WeatherBuffer* b=new(std::nothrow) WeatherBuffer;if(!b)return false;
-    esp_http_client_config_t cfg{};cfg.url=url;cfg.timeout_ms=7000;cfg.event_handler=weatherHttp;cfg.user_data=b;cfg.crt_bundle_attach=esp_crt_bundle_attach;cfg.disable_auto_redirect=true;
+    esp_http_client_config_t cfg{};cfg.url=url;cfg.timeout_ms=7000;cfg.event_handler=weatherHttp;cfg.user_data=b;cfg.cert_pem=WEATHER_CA;cfg.disable_auto_redirect=true;
     auto client=esp_http_client_init(&cfg);bool ok=false;
     if(client){esp_err_t result=esp_http_client_perform(client);ok=result==ESP_OK&&esp_http_client_get_status_code(client)==200&&!b->overflow;esp_http_client_cleanup(client);}
     if(!ok){delete b;return false;}
@@ -166,9 +165,6 @@ bool fetchWeather(const WeatherLocation& loc,WeatherData& out){
         for(int i=0;i<cJSON_GetArraySize(times);i++){auto* at=cJSON_GetArrayItem(times,i);auto* pr=cJSON_GetArrayItem(probs,i);if(cJSON_IsNumber(at)&&at->valuedouble>time->valuedouble&&cJSON_IsNumber(pr)&&pr->valueint>=0&&pr->valueint<=100){out.rain=uint8_t(pr->valueint);break;}}
     }
     cJSON_Delete(root);return ok&&out.fetched;
-#else
-    (void)loc;(void)out;return false;
-#endif
 }
 void weatherTask(void*){WeatherLocation loc;for(;;){if(xQueueReceive(weatherJobs,&loc,portMAX_DELAY)==pdTRUE){WeatherData d;d.generation=loc.generation;if(loc.enabled&&fetchWeather(loc,d))xQueueOverwrite(weatherResults,&d);else {d.fetched=0;xQueueOverwrite(weatherResults,&d);}}}}
 void weatherBegin(){
