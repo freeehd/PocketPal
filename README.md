@@ -16,7 +16,7 @@ Approved design: cream and pink floppy-tipped rabbit with dark dot eyes, tiny no
 
 ## Phase 3 preview — Little wins
 
-Local habits (binary/count/minutes and selected weekdays), tasks, focus timer, daily all-habits quest and coin/XP wallet. Combined V4 saves migrate existing pet state while preserving old keys. See [Phase 3](docs/PHASE_3.md) for limits and acceptance.
+Local habits (binary/count/minutes and selected weekdays), tasks, focus timer, daily all-habits quest and coin/XP wallet. V5 combined saves preserve paused timers, 14-day habit history, reminder settings, weekly quest state and purchased decor. Active focus loops reading and page-turn animations. Older saves migrate while retaining old keys. See [Phase 3](docs/PHASE_3.md) for limits and acceptance.
 
 ## Current status
 

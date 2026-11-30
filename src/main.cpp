@@ -274,7 +274,7 @@ void tickWork(){
     life.setFocus(work.focusDeadline!=0,millis());
     if(finished){changed=true;life.greet(millis());}
     uint32_t now=millis(),utc=utcNow();
-    if(!work.focusDeadline&&utc&&pet.zoneSet&&(!reminderText[0]||uint32_t(now-reminderAt)>=8000)){
+    if(!setupMode&&!work.focusDeadline&&utc&&pet.zoneSet&&(!reminderText[0]||uint32_t(now-reminderAt)>=8000)){
         unsigned minute=unsigned((int64_t(utc)/60+pet.utcOffset)%1440);
         int i=work.dueReminder(d,minute);
         if(i>=0){std::strncpy(reminderText,work.habits[i].title,TITLE_SIZE);reminderAt=now;changed=true;Serial.printf("[habit] Reminder: %s\n",reminderText);}
@@ -287,7 +287,7 @@ void sendWork(){
     char b[256];
     json="{\"revision\":"+String(work.revision)+",\"day\":"+String(work.day)+",\"clockReady\":"+(work.today(localDay())?"true":"false")+",\"utc\":"+String(utcNow())+",\"coins\":"+String(pet.coins)+",\"xp\":"+String(pet.xp);
     json+=",\"focusDeadline\":"+String(work.focusDeadline)+",\"focusMinutes\":"+String(work.focusMinutes)+",\"due\":"+String(work.due())+",\"done\":"+String(work.done())+",\"claimed\":"+(work.questClaimed?"true":"false")+",\"saveStatus\":\""+String((!prefsOK||saveFault)?"error":dirty?"pending":"saved")+"\"";
-    json+=",\"paused\":"+String(work.focusPaused)+",\"weeklyDays\":"+String(work.weeklyDays)+",\"weeklyClaimed\":"+(work.weeklyClaimed?"true":"false")+",\"owned\":"+String(work.owned)+",\"equipped\":"+String(work.equipped)+",\"reminder\":\""+String(reminderText)+"\",\"habits\":[";
+    json+=",\"paused\":"+String(work.focusPaused)+",\"weeklyDays\":"+String(work.weeklyDays)+",\"weeklyClaimed\":"+(work.weeklyClaimed?"true":"false")+",\"owned\":"+String(work.owned)+",\"equipped\":"+String(work.equipped)+",\"reminder\":\""+String(!work.focusDeadline&&reminderText[0]&&uint32_t(millis()-reminderAt)<8000?reminderText:"")+"\",\"habits\":[";
     bool first=true;
     for(unsigned i=0;i<WORK_SLOTS;i++){const Habit& h=work.habits[i];if(!h.title[0])continue;
         if(!first)json+=',';first=false;
@@ -393,7 +393,7 @@ void setup(){
     }
     if(WiFi.status()!=WL_CONNECTED){Serial.printf("[wifi] No station connection; status=%d\n",int(WiFi.status()));startSetupAP();}
     else{MDNS.begin("pocketpal");MDNS.addService("http","tcp",80);Serial.printf("[wifi] Home Wi-Fi connected: %s (setup AP off)\n",WiFi.localIP().toString().c_str());}
-    life.begin(millis(),esp_random());routes();lastMinute=lastSave=lastRetry=millis();render();nextFrameUs=micros()+POCKETPAL_FRAME_US;
+    life.begin(millis(),esp_random());life.setFocus(work.focusDeadline!=0,millis());routes();lastMinute=lastSave=lastRetry=millis();render();nextFrameUs=micros()+POCKETPAL_FRAME_US;
 }
 void loop(){
     server.handleClient();uint32_t now=millis();pollFSR(now);now=millis();
