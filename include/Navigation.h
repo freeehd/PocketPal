@@ -1,7 +1,7 @@
 #pragma once
 #include "GestureInput.h"
 namespace pocketpal {
-enum class Page:uint8_t {Home,Root,Care,Focus,Habits,Tasks,Quests,World,Bag,Shop,Settings,Stats,Network,Studio,Help,Confirm,RabbitGroup,TodayGroup,WorldGroup,DeviceGroup,Garden,Craft,Fishing,Aquarium,Games,Workshop,LakeGroup,Haptics};
+enum class Page:uint8_t {Home,Root,Care,Focus,Habits,Tasks,Quests,World,Bag,Shop,Settings,Stats,Network,Studio,Help,Confirm,RabbitGroup,TodayGroup,WorldGroup,DeviceGroup,Garden,Craft,Fishing,Aquarium,Games,Workshop,LakeGroup,Haptics,Reminder};
 class Navigation {
     struct Location {Page page;uint8_t index;};
     Location stack[6]{};uint8_t depth=0;
