@@ -50,7 +50,7 @@ function drawRoom(night,nowMs){
     // Woven rug, with a stitched edge and a tiny heart.
     rect(28,48,72,6,trim);rect(30,49,68,4,pink);
     rect(33,49,7,1,'#f7e5d1');rect(87,49,7,1,'#f7e5d1');
-    burrowHeart(61,47,'#fff2df');
+    burrowHeart(36,47,'#fff2df');burrowHeart(87,47,'#fff2df');
 
     // Window with curtains and a changing day/night view.
     rect(3,11,33,28,trim);rect(6,14,27,22,'#f4e8d7');rect(8,16,23,18,glass);

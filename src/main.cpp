@@ -385,7 +385,7 @@ void drawBurrow(uint32_t now,bool night){
     display.drawHLine(0,54,128);
     display.drawRFrame(28,48,72,6,2);
     display.drawHLine(34,49,7);display.drawHLine(87,49,7);
-    drawBurrowHeart(61,47);
+    drawBurrowHeart(36,47);drawBurrowHeart(87,47);
 
     // Window: a changing little view of the world outside.
     display.drawRFrame(3,11,33,28,3);
@@ -423,8 +423,9 @@ void drawBurrow(uint32_t now,bool night){
     display.drawRFrame(103,42,22,7,2);
     display.drawRFrame(104,42,8,4,2);
     display.drawHLine(115,46,8);
-    display.drawLine(91,47,93,44);display.drawLine(93,44,95,47);
-    display.drawPixel(92,43);display.drawPixel(94,43);
+    const int toyBob=phase==0?1:0;
+    display.drawLine(91,47-toyBob,93,44-toyBob);display.drawLine(93,44-toyBob,95,47-toyBob);
+    display.drawPixel(92,43-toyBob);display.drawPixel(94,43-toyBob);
 
     // Keep the existing unlocks and crafted decorations in their original slots.
     if(work.equipped&1){
