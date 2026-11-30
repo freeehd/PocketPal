@@ -16,6 +16,10 @@ ESP32-C3 single-core, 400 KB nominal SRAM (actual free heap must be measured), S
 ## Runtime
 Cooperative scheduler: nominal 60 Hz motion/render deadlines with dirty-tile updates (physical bus performance not guaranteed; see ANIMATION_REFERENCE.md); state ticks using monotonic time; web actions validated and queued; network/TLS operations use bounded timeouts or worker task; display render receives read-only snapshot. One authoritative mutation path for web, Shortcuts and sensors. No concurrent write to state. Use fixed-capacity queues, small bounded request bodies and asset sizes. Idle display dim/blank; use watchdog and rollover-safe monotonic subtraction. Reconnect backoff independent of simulation. Cache weather; retry external services separately. BLE scan duty cycle bounded; disable when Wi-Fi needs airtime. NTP sets UTC wall time, local dates derive from configurable timezone; when time not trusted, pause daily/expedition transitions. Reconcile elapsed time after reboot with max catch-up cap, preserve monotonic counters and no negative elapsed. Preview currently simulates powered-on time only.
 
+## Phase 3 implementation
+
+`include/Productivity.h` contains bounded habit/task/focus/quest models and V4 combined reward/pet codec. `/api/productivity` GET/POST uses revision guarding and the existing authenticated local API. See [Phase 3](PHASE_3.md). Remaining features below are targets, not implemented claims.
+
 ## Data models (target)
 - Pet: schema, id, name, birth UTC, age, needs, XP, traits, bond, selected appearance, active activity.
 - Habit: id, title, schedule, kind, target, reminder, archived; occurrence keyed by habit and local date; progress and rewarded flag.
