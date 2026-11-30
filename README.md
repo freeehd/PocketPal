@@ -100,3 +100,7 @@ Garden, crafting, fishing, aquarium, Clover memory and V7 save migration. See [P
 ## Experimental haptic feedback
 
 GPIO4 servo, shared interaction effects, physical settings and Safari Haptic Studio. See [haptic design and validation](docs/HAPTICS.md).
+
+## Weather and smart reminders
+
+Opt-in Open-Meteo home weather, one-time task reminders, scheduled habit cards and snooze. See [home weather and reminders](docs/HOME_CONTEXT.md).

@@ -12,3 +12,6 @@ Existing check/progress/reward animations retained. Shared outcome labels displa
 Portable tests for scheduler, pulse bounds, cooldown, priority, budget, late wake, rollover, quiet/focus/source policy and action mapping. Browser syntax and firmware CI. Physical test checklist: verify regulated supply and common ground, boot quiet, preview Tick then Knock, compare 20/40ms, test single/double/hold and rapid input, browser task and habit outcome, fish ready once, focus complete, disable mid-burst, re-enable manually after brownout, measure OLED frame timing and temperature. Do not stress stalled servo. Actual physical acceptance pending.
 
 Dedicated four-row physical haptics settings screen; brief success sparkle accents on habitat for reward/knock events. Existing visual feedback is unaffected by the actuator toggle.
+
+## Punchier revision
+Old untouched 70% Balanced calibration is migrated in RAM to Expressive 100%; custom saved settings retained, master disable preserved. Tick now uses full-scale 20ms kick, click 40ms, knock a 40ms kick and 20ms reverse; shorter neutral gaps and 30ms cooldown. 640ms commanded kick budget per five seconds, not a thermal guarantee. A high-priority outcome can replace a lower-priority neutral recovery. Actual feel and servo current/temperature remain unmeasured. Use a rated separate supply for frequent stronger effects.

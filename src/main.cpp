@@ -69,7 +69,7 @@ Productivity work;
 Adventure adventure;
 Navigation nav;
 Life life;
-char reminderText[TITLE_SIZE]={};uint32_t reminderAt=0;int reminderId=-1;
+char reminderText[TITLE_SIZE]={};uint32_t reminderAt=0;int reminderId=-1;uint32_t lastReminderShown=0;
 uint32_t utcNow(){time_t t=time(nullptr);return t>=1700000000&&int64_t(t)<=UINT32_MAX?uint32_t(t):0;}
 uint32_t localDay(){uint32_t t=utcNow();return t&&pet.zoneSet?uint32_t((int64_t(t)+int64_t(pet.utcOffset)*60)/86400):0;}
 const char* presence="Unknown";
@@ -435,11 +435,11 @@ void tickWork(){
     life.setFocus(work.focusDeadline!=0,millis());
     if(finished){changed=true;life.greet(millis());}
     uint32_t now=millis(),utc=utcNow();bool reminderFired=false;
-    if(reminderId>=0&&(!adventure.reminders.pending(work,reminderId>=int(WORK_SLOTS),unsigned(reminderId)%WORK_SLOTS,d)||uint32_t(now-reminderAt)>=15000)&&nav.page!=Page::Reminder){reminderId=-1;reminderText[0]=0;}
-    if(!setupMode&&!work.focusDeadline&&utc&&pet.zoneSet&&!nightTime()&&reminderId<0&&nav.page==Page::Home){
+    if(reminderId>=0&&(!adventure.reminders.pending(work,reminderId>=int(WORK_SLOTS),unsigned(reminderId)%WORK_SLOTS,d)||strcmp(reminderText,reminderId>=int(WORK_SLOTS)?work.habits[reminderId-WORK_SLOTS].title:work.tasks[reminderId].title)||(uint32_t(now-reminderAt)>=15000&&nav.page!=Page::Reminder))){reminderId=-1;reminderText[0]=0;}
+    if(!setupMode&&!work.focusDeadline&&utc&&pet.zoneSet&&!nightTime()&&reminderId<0&&nav.page==Page::Home&&(!lastReminderShown||uint32_t(now-lastReminderShown)>=60000)){
         unsigned minute=unsigned((int64_t(utc)/60+pet.utcOffset)%1440);
         int i=adventure.reminders.next(work,d,minute,utc);
-        if(i>=0){reminderId=i;std::strncpy(reminderText,i>=int(WORK_SLOTS)?work.habits[i-WORK_SLOTS].title:work.tasks[i].title,TITLE_SIZE);reminderAt=now;work.changed();changed=true;reminderFired=true;Serial.printf("[reminder] %s\n",reminderText);}
+        if(i>=0){reminderId=i;lastReminderShown=now?now:1;std::strncpy(reminderText,i>=int(WORK_SLOTS)?work.habits[i-WORK_SLOTS].title:work.tasks[i].title,TITLE_SIZE);reminderAt=now;work.changed();changed=true;reminderFired=true;Serial.printf("[reminder] %s\n",reminderText);}
     }
     if(changed){dirty=true;bool saved=savePet("productivity-clock");if(finished)feedback(saved?Effect::FocusDone:Effect::Error,FeedbackSource::Ambient,saved?"Focus complete!":"Focus save pending");else if(reminderFired&&saved)feedback(Effect::Reminder,FeedbackSource::Ambient,reminderText);}
     static bool clockSeen=false;static uint32_t tripSeen=0,fishSeen=0,plotSeen[PLOTS]={};
@@ -473,7 +473,7 @@ void sendWork(){
     char b[256];
     json="{\"revision\":"+String(work.revision)+",\"day\":"+String(work.day)+",\"clockReady\":"+(work.today(localDay())?"true":"false")+",\"utc\":"+String(utcNow())+",\"coins\":"+String(pet.coins)+",\"xp\":"+String(pet.xp);
     json+=",\"focusDeadline\":"+String(work.focusDeadline)+",\"focusMinutes\":"+String(work.focusMinutes)+",\"due\":"+String(work.due())+",\"done\":"+String(work.done())+",\"claimed\":"+(work.questClaimed?"true":"false")+",\"saveStatus\":\""+String((!prefsOK||saveFault)?"error":dirty?"pending":"saved")+"\"";
-    json+=",\"paused\":"+String(work.focusPaused)+",\"weeklyDays\":"+String(work.weeklyDays)+",\"weeklyClaimed\":"+(work.weeklyClaimed?"true":"false")+",\"owned\":"+String(work.owned)+",\"equipped\":"+String(work.equipped)+",\"reminder\":\""+String(!work.focusDeadline&&reminderText[0]&&uint32_t(millis()-reminderAt)<15000?reminderText:"")+"\",\"habits\":[";
+    json+=",\"paused\":"+String(work.focusPaused)+",\"weeklyDays\":"+String(work.weeklyDays)+",\"weeklyClaimed\":"+(work.weeklyClaimed?"true":"false")+",\"owned\":"+String(work.owned)+",\"equipped\":"+String(work.equipped)+",\"reminder\":\""+String(!work.focusDeadline&&reminderText[0]&&(nav.page==Page::Reminder||uint32_t(millis()-reminderAt)<15000)?reminderText:"")+"\",\"habits\":[";
     bool first=true;
     for(unsigned i=0;i<WORK_SLOTS;i++){const Habit& h=work.habits[i];if(!h.title[0])continue;
         if(!first)json+=',';first=false;
@@ -529,10 +529,10 @@ void mutateWork(){
     const String op=server.arg("op"),title=server.arg("title");uint32_t i=0,k=0,d=0,target=0,value=0;
     bool ok=false;const uint32_t day=localDay(),coins=pet.coins,before=work.revision;
     if(op=="habitAdd"&&numberArg("kind",k)&&numberArg("days",d)&&numberArg("target",target))ok=work.addHabit(title.c_str(),k,d,target);
-    else if(op=="habitRemove"&&numberArg("slot",i)){ok=work.removeHabit(i);if(ok)adventure.reminders.clearHabit(i);}
+    else if(op=="habitRemove"&&numberArg("slot",i)){ok=work.removeHabit(i);if(ok){adventure.reminders.clearHabit(i);if(reminderId==int(i+WORK_SLOTS)){reminderId=-1;reminderText[0]=0;}}}
     else if(op=="habitProgress"&&numberArg("slot",i)&&numberArg("value",value))ok=work.progressHabit(i,value,day,pet);
     else if(op=="taskAdd")ok=work.addTask(title.c_str());
-    else if(op=="taskRemove"&&numberArg("slot",i)){ok=work.removeTask(i);if(ok)adventure.reminders.clearTask(i);}
+    else if(op=="taskRemove"&&numberArg("slot",i)){ok=work.removeTask(i);if(ok){adventure.reminders.clearTask(i);if(reminderId==int(i)){reminderId=-1;reminderText[0]=0;}}}
     else if(op=="taskFinish"&&numberArg("slot",i))ok=work.finishTask(i,day,pet);
     else if(op=="questClaim")ok=work.claim(day,pet);
     else if(op=="focusStart"&&numberArg("minutes",value))ok=work.startFocus(utcNow(),day,value);
@@ -914,13 +914,14 @@ void sendHaptics(){
     const auto& s=hapticSettings;char b[350];snprintf(b,sizeof(b),"{\"ready\":%s,\"enabled\":%s,\"web\":%s,\"ambient\":%s,\"quiet\":%s,\"instant\":%s,\"intensity\":%u,\"profile\":%u,\"kick\":%u,\"center\":%u,\"amplitude\":%u}",hapticReady?"true":"false",s.enabled?"true":"false",s.web?"true":"false",s.ambient?"true":"false",s.quiet?"true":"false",s.instant?"true":"false",unsigned(s.intensity),unsigned(s.profile),unsigned(s.kick),unsigned(s.center),unsigned(s.amplitude));server.sendHeader("Cache-Control","no-store");server.send(200,"application/json",b);
 }
 void sendWeather(){
-    char b[320];bool fresh=weatherLocation.enabled&&weather.fresh(utcNow());
-    snprintf(b,sizeof(b),"{\"enabled\":%s,\"ready\":%s,\"fresh\":%s,\"lat\":%.4f,\"lon\":%.4f,\"temp\":%d,\"code\":%u,\"rain\":%u,\"day\":%s,\"fetched\":%lu}",weatherLocation.enabled?"true":"false",weatherReady?"true":"false",fresh?"true":"false",weatherLocation.lat/10000.0,weatherLocation.lon/10000.0,int(weather.temp),unsigned(weather.code),unsigned(weather.rain),weather.day?"true":"false",(unsigned long)weather.fetched);server.sendHeader("Cache-Control","no-store");server.send(200,"application/json",b);
+    char b[360];bool fresh=weatherLocation.enabled&&weather.fresh(utcNow());
+    snprintf(b,sizeof(b),"{\"enabled\":%s,\"ready\":%s,\"fresh\":%s,\"lat\":%.4f,\"lon\":%.4f,\"temp\":%d,\"code\":%u,\"rain\":%u,\"day\":%s,\"fetched\":%lu,\"generation\":%lu}",weatherLocation.enabled?"true":"false",weatherReady?"true":"false",fresh?"true":"false",weatherLocation.lat/10000.0,weatherLocation.lon/10000.0,int(weather.temp),unsigned(weather.code),unsigned(weather.rain),weather.day?"true":"false",(unsigned long)weather.fetched,(unsigned long)weatherLocation.generation);server.sendHeader("Cache-Control","no-store");server.send(200,"application/json",b);
 }
 void routes(){
     const char* headers[]={"X-PocketPal"};server.collectHeaders(headers,1);
     server.on("/",HTTP_GET,[]{if(auth()){server.sendHeader("Cache-Control","no-store");server.send_P(200,"text/html; charset=utf-8",PORTAL);}});
     server.on("/api/weather",HTTP_GET,[]{if(auth())sendWeather();});
+    server.on("/api/weather-sync",HTTP_POST,[]{if(!auth(true))return;uint32_t gen=0,temp=0,code=0,rain=0,day=0;if(!weatherLocation.enabled||!utcNow()||weather.fresh(utcNow())||!numberArg("generation",gen)||gen!=weatherLocation.generation||!numberArg("temp",temp)||temp>155||!numberArg("code",code)||code>99||weatherKind(code)==WeatherKind::Unknown||!numberArg("rain",rain)||(rain>100&&rain!=255)||!numberArg("day",day)||day>1){server.send(400,"application/json","{\"error\":\"invalid weather snapshot\"}");return;}weather.temp=int16_t(int(temp)-90);weather.code=uint8_t(code);weather.rain=uint8_t(rain);weather.day=day;weather.fetched=utcNow();weather.generation=gen;sendWeather();});
     server.on("/api/weather",HTTP_POST,[]{if(!auth(true))return;uint32_t on=0,lat=0,lon=0;if(!prefsOK||!numberArg("enabled",on)||on>1||!numberArg("lat",lat)||lat>1800000||!numberArg("lon",lon)||lon>3600000){server.send(400,"application/json","{\"error\":\"invalid location\"}");return;}int32_t la=int32_t(lat)-900000,lo=int32_t(lon)-1800000;if(!prefs.putBool("weather-on",false)||!prefs.putInt("weather-lat",la)||!prefs.putInt("weather-lon",lo)||!prefs.putBool("weather-on",on!=0)){server.send(503,"application/json","{\"error\":\"location save failed\"}");return;}weatherLocation.enabled=on;weatherLocation.lat=la;weatherLocation.lon=lo;++weatherLocation.generation;weather=WeatherData{};weatherAttempt=0;sendWeather();});
     server.on("/api/haptics",HTTP_GET,[]{if(auth())sendHaptics();});
     server.on("/api/haptics",HTTP_POST,[]{if(!auth(true))return;uint32_t e=0,w=0,a=0,q=0,i=0,p=0,k=0,c=0,amp=0,instant=0;
