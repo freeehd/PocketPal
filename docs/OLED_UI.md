@@ -5,3 +5,5 @@ Layout: header y0–9, content y11–54, footer y55–63. 5x7 for dense labels, 
 ## Checklist and interaction refinement
 
 Tasks and habits now use a dedicated three-row checklist, actual empty/checked/off-day marks (not generic checked icons), completion counts, a selected habit progress meter and action hints. No phone-management pseudo-item; an empty list is a calm non-selectable state with the approved idle rabbit thumbnail. Selection uses instantaneous inversion and a bounded eased accent; successful local completion draws the check over 220ms, animates progress over 320ms and shows actual saved coin/XP deltas. No rewards shown on failed writes. All input remains available during motion; no waits or new save format. Task/ habit state is derived from the same domain objects used by Safari. Distinct care icons for feeding, play and rest. Physical visual/performance acceptance pending.
+
+The four category submenus now fit all their destinations on one screen (up to four rows), with a brief eased selection arrow rather than an expanded row. Habit progress interpolates the actual filled pixel width, not the integer unit count. 

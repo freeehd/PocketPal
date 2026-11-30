@@ -11,4 +11,5 @@ int main(){
  assert(uiEase(0,160,32)==0&&uiEase(160,160,32)==32&&uiEase(200,160,32)==32);
  unsigned prev=0;for(unsigned i=0;i<=160;i++){unsigned v=uiEase(i,160,32);assert(v>=prev&&v<=32);prev=v;}
  assert(uiTween(0,3,320,320)==3&&uiTween(3,0,320,320)==0);
+ assert(meterPixels(49,0,0)==0&&meterPixels(49,3,2)==49);unsigned from=meterPixels(49,1,3),to=meterPixels(49,2,3);assert(uiTween(from,to,100,320)>from&&uiTween(from,to,100,320)<to);
 }

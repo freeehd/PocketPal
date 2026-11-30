@@ -15,6 +15,7 @@ inline CheckState checklistState(const Productivity& w,bool habits,unsigned slot
     const Habit& h=w.habits[slot];if(!w.day||!scheduled(h,w.day))return CheckState::OffDay;
     return h.progress>=h.target?CheckState::Done:CheckState::Open;
 }
+inline unsigned meterPixels(unsigned width,uint32_t value,uint32_t total){return total?unsigned(uint64_t(width)*(value>total?total:value)/total):0;}
 // Fixed-point quadratic ease-out, exact endpoints, no allocation or floating point.
 inline unsigned uiEase(uint32_t elapsed,unsigned duration,unsigned distance){
     if(!duration||elapsed>=duration)return distance;

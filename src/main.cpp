@@ -516,10 +516,10 @@ void drawChecklist(uint32_t now,unsigned count){
     if(habits){
         const Habit& h=work.habits[selected];
         if(state==CheckState::OffDay){display.drawStr(2,52,"Rest day");return;}
-        uint32_t progress=h.progress;
+        unsigned pixels=meterPixels(49,h.progress,h.target);
         if(workFeedback.page==nav.page&&workFeedback.slot==selected&&workFeedback.to==h.progress&&now-workFeedback.at<320)
-            progress=uiTween(workFeedback.from,workFeedback.to,now-workFeedback.at,320);
-        meter(2,47,51,progress,h.target);
+            pixels=uiTween(meterPixels(49,workFeedback.from,h.target),pixels,now-workFeedback.at,320);
+        display.drawFrame(2,47,51,5);if(pixels)display.drawBox(3,48,pixels,3);
         if(state==CheckState::Done)rightText(125,52,"Complete!");
         else rightText(125,52,h.kind==2?"2x +1 min":h.kind==1?"2x +1":"2x finish");
     }else display.drawStr(2,52,state==CheckState::Done?"Completed":"2x to finish task");
@@ -542,6 +542,8 @@ void drawNavigation(uint32_t now){
     }else if(nav.page==Page::Care){
         const char* names[]={"Feed","Pet","Play","Rest"};const char* subs[]={"Snack","Love","Fun","Nap"};unsigned icons[]={13,0,14,15};
         for(unsigned i=0;i<4;i++)tile((i%2)*65,11+(i/2)*22,63,21,names[i],subs[i],icons[i],nav.index==i);
+    }else if(nav.page==Page::RabbitGroup||nav.page==Page::TodayGroup||nav.page==Page::WorldGroup||nav.page==Page::DeviceGroup){
+        for(unsigned i=0;i<count;i++){MenuCard c=card(nav.page,i);int y=11+int(i)*11;bool on=i==nav.index;selectedBox(0,y,128,10,on);smallIcon(c.icon,3,y);fitText(17,y+8,100,c.title);if(on){unsigned d=uiEase(now-nav.changedAt,140,3);display.drawLine(120-d,y+3,123-d,y+5);display.drawLine(123-d,y+5,120-d,y+7);}display.setDrawColor(1);}
     }else if(nav.page==Page::Stats){
         const char* names[]={"Happy","Energy","Food","Bond"};unsigned v[]={pet.happiness,pet.energy,pet.fullness,pet.bond};
         for(unsigned i=0;i<4;i++){int y=12+i*10;display.drawStr(2,y+7,names[i]);meter(42,y+2,60,v[i],100);snprintf(n,sizeof(n),"%u",v[i]);rightText(126,y+7,n);}
