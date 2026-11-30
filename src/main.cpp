@@ -348,8 +348,9 @@ void weatherIcon(int x,int y,WeatherKind kind,bool day){
     if(kind==WeatherKind::Clear){if(day){display.drawCircle(x+4,y+4,2);display.drawPixel(x+4,y);display.drawPixel(x+4,y+8);display.drawPixel(x,y+4);display.drawPixel(x+8,y+4);}else{display.drawDisc(x+4,y+4,3);display.setDrawColor(0);display.drawDisc(x+6,y+2,3);display.setDrawColor(1);}return;}
     if(kind==WeatherKind::Fog){for(int i=1;i<8;i+=3)display.drawHLine(x,y+i,9);return;}
     display.drawCircle(x+3,y+3,2);display.drawCircle(x+6,y+4,2);display.drawHLine(x+1,y+6,7);
-    if(kind==WeatherKind::Rain||kind==WeatherKind::Storm){display.drawPixel(x+2,y+8);display.drawPixel(x+5,y+8);display.drawPixel(x+8,y+8);}
-    if(kind==WeatherKind::Snow){display.drawPixel(x+1,y+8);display.drawPixel(x+4,y+8);display.drawPixel(x+7,y+8);}
+    if(kind==WeatherKind::Rain){display.drawLine(x+2,y+7,x+1,y+8);display.drawLine(x+5,y+7,x+4,y+8);display.drawLine(x+8,y+7,x+7,y+8);}
+    else if(kind==WeatherKind::Storm){display.drawLine(x+5,y+5,x+3,y+7);display.drawHLine(x+3,y+7,4);display.drawLine(x+6,y+7,x+4,y+9);}
+    else if(kind==WeatherKind::Snow){display.drawPixel(x+1,y+8);display.drawPixel(x+4,y+7);display.drawPixel(x+7,y+8);}
 }
 void drawHomeHeader(uint32_t utc){
     char clock[8]="--:--";if(utc&&pet.zoneSet){unsigned min=unsigned((int64_t(utc)/60+pet.utcOffset+1440)%1440);snprintf(clock,sizeof(clock),"%02u:%02u",min/60,min%60);}
@@ -436,7 +437,7 @@ void tickWork(){
     if(finished){changed=true;life.greet(millis());}
     uint32_t now=millis(),utc=utcNow();bool reminderFired=false;
     if(reminderId>=0&&(!adventure.reminders.pending(work,reminderId>=int(WORK_SLOTS),unsigned(reminderId)%WORK_SLOTS,d)||strcmp(reminderText,reminderId>=int(WORK_SLOTS)?work.habits[reminderId-WORK_SLOTS].title:work.tasks[reminderId].title)||(uint32_t(now-reminderAt)>=15000&&nav.page!=Page::Reminder))){reminderId=-1;reminderText[0]=0;}
-    if(!setupMode&&!work.focusDeadline&&utc&&pet.zoneSet&&!nightTime()&&reminderId<0&&nav.page==Page::Home&&(!lastReminderShown||uint32_t(now-lastReminderShown)>=60000)){
+    if(!setupMode&&!work.focusDeadline&&utc&&pet.zoneSet&&reminderId<0&&nav.page==Page::Home&&(!lastReminderShown||uint32_t(now-lastReminderShown)>=60000)){
         unsigned minute=unsigned((int64_t(utc)/60+pet.utcOffset)%1440);
         int i=adventure.reminders.next(work,d,minute,utc);
         if(i>=0){reminderId=i;lastReminderShown=now?now:1;std::strncpy(reminderText,i>=int(WORK_SLOTS)?work.habits[i-WORK_SLOTS].title:work.tasks[i].title,TITLE_SIZE);reminderAt=now;work.changed();changed=true;reminderFired=true;Serial.printf("[reminder] %s\n",reminderText);}
@@ -539,9 +540,9 @@ void mutateWork(){
     else if(op=="focusCancel")ok=work.cancelFocus();
     else if(op=="focusPause")ok=work.pauseFocus(utcNow());
     else if(op=="focusResume")ok=work.resumeFocus(utcNow(),day);
-    else if(op=="reminder"&&numberArg("slot",i)&&numberArg("value",value)){ok=work.setReminder(i,value);if(ok){adventure.reminders.clearHabit(i);work.changed();}}
-    else if(op=="taskReminder"&&numberArg("slot",i)&&numberArg("value",value)&&(value==0||(utcNow()&&value>=utcNow()&&value-utcNow()<=366u*86400u))){ok=adventure.reminders.setTask(work,i,value);if(ok)work.changed();}
-    else if(op=="reminderSnooze"&&numberArg("slot",i)&&i<2*WORK_SLOTS){ok=adventure.reminders.snooze(work,int(i),day,utcNow());if(ok){work.changed();if(reminderId==int(i)){reminderId=-1;reminderText[0]=0;}}}
+    else if(op=="reminder"&&numberArg("slot",i)&&numberArg("value",value)){ok=work.setReminder(i,value);if(ok){adventure.reminders.clearHabit(i);work.changed();if(reminderId==int(i+WORK_SLOTS)){reminderId=-1;reminderText[0]=0;}}}
+    else if(op=="taskReminder"&&numberArg("slot",i)&&numberArg("value",value)&&(value==0||(utcNow()&&value>=utcNow()&&value-utcNow()<=366u*86400u))){ok=adventure.reminders.setTask(work,i,value);if(ok){work.changed();if(reminderId==int(i)){reminderId=-1;reminderText[0]=0;}}}
+    else if(op=="reminderSnooze"&&numberArg("slot",i)&&i<2*WORK_SLOTS&&reminderId==int(i)){ok=adventure.reminders.snooze(work,int(i),day,utcNow());if(ok){work.changed();if(reminderId==int(i)){reminderId=-1;reminderText[0]=0;}}}
     else if(op=="reminderDismiss"&&numberArg("slot",i)&&i<2*WORK_SLOTS&&reminderId==int(i)){reminderId=-1;reminderText[0]=0;ok=true;}
     else if(op=="history"&&numberArg("slot",i)&&numberArg("offset",k)&&numberArg("value",value)&&value<=1)ok=work.correctHistory(i,k,value!=0,day);
     else if(op=="weeklyClaim")ok=work.claimWeekly(day,pet);
