@@ -89,4 +89,4 @@ The portable simulation test covers stat boundaries, mood priority, interaction,
 
 ## Physical navigation and adventures
 
-See [one-button navigation and Phase 4](docs/NAVIGATION.md). Tap to pet, double tap or hold to open the menu; tap next, double select, hold back. Three timed destinations, collection bag, and V6 migration.
+See [one-button navigation and Phase 4](docs/NAVIGATION.md). Tap to pet, double tap to open the menu or hold for Focus; tap next, double select, hold back. Three timed destinations, collection bag, and V6 migration.

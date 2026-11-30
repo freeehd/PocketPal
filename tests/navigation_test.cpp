@@ -7,6 +7,7 @@ int main(){
  GestureInput g;assert(g.update(false,0)==Gesture::None);g.update(false,35);g.update(true,50);g.update(true,85);g.update(false,100);g.update(false,135);assert(g.update(false,435)==Gesture::Tap);
  g.update(true,500);g.update(true,535);g.update(false,550);g.update(false,585);g.update(true,650);g.update(true,685);g.update(false,710);assert(g.update(false,745)==Gesture::Double);assert(g.update(false,1100)==Gesture::None);
  g.update(true,1200);g.update(true,1235);assert(g.update(true,1885)==Gesture::Hold);g.update(false,1900);assert(g.update(false,1935)==Gesture::None);assert(g.update(false,2300)==Gesture::None);
+ GestureInput edge;edge.update(false,0);edge.update(false,35);edge.update(true,50);edge.update(true,85);edge.update(false,100);edge.update(false,135);edge.update(true,420);assert(edge.update(true,455)==Gesture::None);edge.update(false,470);assert(edge.update(false,505)==Gesture::Double);
  GestureInput boot;boot.update(true,0);assert(boot.update(true,1000)==Gesture::None);boot.update(false,1010);boot.update(false,1045);boot.update(true,1100);boot.update(true,1135);assert(boot.update(true,1785)==Gesture::Hold);
  GestureInput wrap;wrap.update(false,UINT32_MAX-100);wrap.update(false,UINT32_MAX-65);wrap.update(true,UINT32_MAX-50);wrap.update(true,UINT32_MAX-15);assert(wrap.update(true,634)==Gesture::Hold);
  Navigation n;n.enter(Page::Shop,1);n.next(3,2);n.confirm(3);n.back(4);assert(n.page==Page::Shop&&n.index==1);n.tick(45004);assert(n.page==Page::Home);

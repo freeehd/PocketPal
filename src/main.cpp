@@ -183,9 +183,9 @@ void loadPet(){
     const bool v5a=readWorld(V5_KEYS[0],a,wa,aa,sa),v5b=readWorld(V5_KEYS[1],b,wb,ab,sb);
     if(v5a||v5b){bool takeB=v5b&&(!v5a||newerSave(sb,sa));pet=takeB?b:a;work=takeB?wb:wa;adventure=takeB?ab:aa;saveGeneration=takeB?sb:sa;dirty=true;savePet("v6-migration");return;}
     const bool v4a=readWorld(V4_KEYS[0],a,wa,sa),v4b=readWorld(V4_KEYS[1],b,wb,sb);
-    if(v4a||v4b){bool takeB=v4b&&(!v4a||newerSave(sb,sa));pet=takeB?b:a;work=takeB?wb:wa;adventure=takeB?ab:aa;saveGeneration=takeB?sb:sa;dirty=true;Serial.println("[save] RESTORED v4; migrating v5");savePet("v5-migration");return;}
+    if(v4a||v4b){bool takeB=v4b&&(!v4a||newerSave(sb,sa));pet=takeB?b:a;work=takeB?wb:wa;adventure=takeB?ab:aa;saveGeneration=takeB?sb:sa;dirty=true;Serial.println("[save] RESTORED v4; migrating v5");savePet("v6-migration");return;}
     const bool v3a=readSave(V3_KEYS[0],a,sa),v3b=readSave(V3_KEYS[1],b,sb);
-    if(v3a||v3b){bool takeB=v3b&&(!v3a||newerSave(sb,sa));pet=takeB?b:a;saveGeneration=takeB?sb:sa;dirty=true;Serial.println("[save] RESTORED v3; migrating to combined v4");savePet("v4-migration");return;}
+    if(v3a||v3b){bool takeB=v3b&&(!v3a||newerSave(sb,sa));pet=takeB?b:a;saveGeneration=takeB?sb:sa;dirty=true;Serial.println("[save] RESTORED v3; migrating to combined v4");savePet("v6-migration");return;}
     const bool oldA=readSave(V2_KEYS[0],a,sa),oldB=readSave(V2_KEYS[1],b,sb);
     if(oldA||oldB){bool takeB=oldB&&(!oldA||newerSave(sb,sa));pet=takeB?b:a;saveGeneration=takeB?sb:sa;dirty=true;Serial.println("[save] RESTORED v2; migrating without deleting original");savePet("v4-migration");return;}
     if(prefs.isKey("pet-v1")){
@@ -268,7 +268,7 @@ void drawHabitat(uint32_t now){
     else if(adventure.ready(utcNow())){display.drawStr(0,63,"Loot ready! 2x menu");}
     else if(away){char t[26];uint32_t u=utcNow();if(u)snprintf(t,sizeof(t),"Trip %lu min left",(unsigned long)((adventure.deadline-u+59)/60));else snprintf(t,sizeof(t),"Trip: syncing time");display.drawStr(0,63,t);}
     else if(reminderText[0]&&uint32_t(now-reminderAt)<8000){display.drawStr(0,63,reminderText);}
-    else{display.drawStr(0,63,"Tap pet | 2x menu");}
+    else{display.drawStr(0,63,(now/4500)%2?"Hold: focus shortcut":"Tap pet | 2x menu");}
 }
 void drawNavigation(uint32_t now);
 void render(){
@@ -363,19 +363,25 @@ void mutateWork(){
 struct MenuCard {char title[26],detail[26];uint8_t icon;};
 const Page ROOT_PAGES[]={Page::Care,Page::Focus,Page::Habits,Page::Tasks,Page::Quests,Page::World,Page::Bag,Page::Shop,Page::Stats,Page::Settings,Page::Network,Page::Studio,Page::Help};
 const char* ROOT_NAMES[]={"Care","Focus","Habits","Tasks","Quests","Adventures","Inventory","Shop","Rabbit stats","Settings","Network","Animation studio","How to use"};
-const char* ROOT_HINTS[]={"Feed, pet, play, rest","Read together","Daily progress","Finish a task","Claim your rewards","Explore the world","Your discoveries","Decorate the burrow","How is your bunny?","Screen and presence","Open the web app","Preview the rabbit","One button, three taps"};
+const char* ROOT_HINTS[]={"Feed, pet, play, rest","Read together","Daily progress","Finish a task","Claim your rewards","Explore the world","Your discoveries","Decorate the burrow","How is your bunny?","Screen and presence","Open the web app","Preview the rabbit","One button, 3 gestures"};
+const char* CLIP_NAMES[]={"Breathing","Blink","Ear twitch","Sniffing","Curious","Happy","Hop","Settling down","Sleeping","Waking","Eating","Grooming","Reading","Gardening","Stretching","Yawning","Waving","Playful binky","Loafing","Looking around","Surprised","Shy","Tiny sneeze","Ear shake","Digging","Dancing","Listening","Tail wiggle","Peekaboo","Cozy flop","Double blink","Left ear perk","Right ear perk","Dreaming","Drowsy","Nuzzling","Tiny hop","Happy sway","Watching the window","Looking back","Snack break","Paw washing","Alert loaf","Turning a page","Watering pause","Cuddle rest","Sleepy loaf","Sleepy sigh","Tucking paws","Slow rise"};
+static_assert(sizeof(CLIP_NAMES)/sizeof(CLIP_NAMES[0])==uint8_t(Clip::Count),"clip names");
+unsigned listCount(Page page){unsigned n=0;for(unsigned i=0;i<WORK_SLOTS;i++)if(page==Page::Habits?work.habits[i].title[0]:work.tasks[i].title[0])++n;return n+1;}
+unsigned listSlot(Page page,unsigned ordinal){for(unsigned i=0;i<WORK_SLOTS;i++)if(page==Page::Habits?work.habits[i].title[0]:work.tasks[i].title[0]){if(!ordinal)return i;--ordinal;}return WORK_SLOTS;}
 const char* SHOP_NAMES[]={"Cozy lamp","Bookshelf","Flower pot"};
 const unsigned FOCUS_PRESETS[]={5,15,25,45,60};
 char toastText[26]={};uint32_t toastAt=0,confirmRevision=0;
 Page confirmPage=Page::Home;uint8_t confirmIndex=0;
+uint32_t shownRevision=0;Page shownPage=Page::Home;uint8_t shownIndex=0;
 void toast(const char* text,uint32_t now){snprintf(toastText,sizeof(toastText),"%s",text);toastAt=now;}
 unsigned menuCount(Page page){
     switch(page){case Page::Root:return sizeof(ROOT_PAGES)/sizeof(ROOT_PAGES[0]);case Page::Care:return 4;case Page::Focus:return work.focusDeadline||work.focusPaused?2:5;
-    case Page::Habits:case Page::Tasks:return WORK_SLOTS+1;case Page::Quests:return 2;case Page::World:return adventure.active()?1:LOCATIONS;case Page::Bag:return ITEMS;case Page::Shop:return 3;case Page::Settings:return 3;case Page::Stats:return 4;case Page::Network:return 2;case Page::Studio:return uint8_t(Clip::Count);case Page::Help:return 3;case Page::Confirm:return 2;default:return 1;}
+    case Page::Habits:case Page::Tasks:return listCount(page);case Page::Quests:return 2;case Page::World:return adventure.active()?1:LOCATIONS;case Page::Bag:return ITEMS;case Page::Shop:return 3;case Page::Settings:return 3;case Page::Stats:return 4;case Page::Network:return 2;case Page::Studio:return uint8_t(Clip::Count);case Page::Help:return 3;case Page::Confirm:return 2;default:return 1;}
 }
 const char* pageName(Page page){for(unsigned i=0;i<sizeof(ROOT_PAGES)/sizeof(ROOT_PAGES[0]);i++)if(ROOT_PAGES[i]==page)return ROOT_NAMES[i];return page==Page::Root?"PocketPal":page==Page::Confirm?"Are you sure?":"PocketPal";}
 MenuCard card(Page page,unsigned i){
     MenuCard c{};c.icon=0;
+    if(page==Page::Habits||page==Page::Tasks)i=listSlot(page,i);
     switch(page){
     case Page::Root:snprintf(c.title,sizeof(c.title),"%s",ROOT_NAMES[i]);snprintf(c.detail,sizeof(c.detail),"%s",ROOT_HINTS[i]);c.icon=uint8_t(i);break;
     case Page::Care:{const char* titles[]={"Feed","Pet","Play","Rest"};const char* hints[]={"A little snack","A little love","Let's have fun","Time to relax"};snprintf(c.title,sizeof(c.title),"%s",titles[i]);snprintf(c.detail,sizeof(c.detail),"%s",hints[i]);c.icon=0;break;}
@@ -389,16 +395,16 @@ MenuCard card(Page page,unsigned i){
     case Page::Settings:c.icon=9;if(i==0){snprintf(c.title,sizeof(c.title),"Brightness");snprintf(c.detail,sizeof(c.detail),"%s - 2x cycle",adventure.brightness==30?"Dim":adventure.brightness==90?"Normal":"Bright");}else{snprintf(c.title,sizeof(c.title),"%s",i==1?"I'm home":"I'm away");snprintf(c.detail,sizeof(c.detail),"Presence: %s",presence);}break;
     case Page::Stats:{const char* names[]={"Happiness","Energy","Fullness","Friendship"};unsigned values[]={pet.happiness,pet.energy,pet.fullness,pet.bond};c.icon=8;snprintf(c.title,sizeof(c.title),"%s",names[i]);snprintf(c.detail,sizeof(c.detail),"%u / 100",values[i]);break;}
     case Page::Network:c.icon=10;snprintf(c.title,sizeof(c.title),"%s",i?"Web login":"Web address");if(i)snprintf(c.detail,sizeof(c.detail),"sahoor / 1209");else snprintf(c.detail,sizeof(c.detail),"%s",WiFi.localIP().toString().c_str());break;
-    case Page::Studio:c.icon=11;snprintf(c.title,sizeof(c.title),"Animation %u / %u",i+1,unsigned(Clip::Count));snprintf(c.detail,sizeof(c.detail),"%s",work.focusDeadline?"Pause focus first":"2x preview on OLED");break;
-    case Page::Help:c.icon=12;snprintf(c.title,sizeof(c.title),"%s",i==0?"Tap once":i==1?"Tap twice":"Hold");snprintf(c.detail,sizeof(c.detail),"%s",i==0?"Next / pet at home":i==1?"Select / open menu":"Back / open menu");break;
-    case Page::Confirm:c.icon=4;snprintf(c.title,sizeof(c.title),"%s",i?"Yes, confirm":"No, go back");snprintf(c.detail,sizeof(c.detail),"%s",confirmPage==Page::Shop?"Purchase decoration":confirmPage==Page::Focus?"Cancel focus timer":"Start expedition");break;
+    case Page::Studio:c.icon=11;snprintf(c.title,sizeof(c.title),"%s",CLIP_NAMES[i]);snprintf(c.detail,sizeof(c.detail),"%s",work.focusDeadline?"Pause focus first":"2x preview on OLED");break;
+    case Page::Help:c.icon=12;snprintf(c.title,sizeof(c.title),"%s",i==0?"Tap once":i==1?"Tap twice":"Hold");snprintf(c.detail,sizeof(c.detail),"%s",i==0?"Next / pet at home":i==1?"Select / open menu":"Back / focus at home");break;
+    case Page::Confirm:c.icon=4;snprintf(c.title,sizeof(c.title),"%s",i?"Yes, confirm":"No, go back");if(confirmPage==Page::Shop)snprintf(c.detail,sizeof(c.detail),"%s: %lu coins",SHOP_NAMES[confirmIndex],(unsigned long)shopPrice(confirmIndex));else if(confirmPage==Page::Focus)snprintf(c.detail,sizeof(c.detail),"Cancel focus timer");else snprintf(c.detail,sizeof(c.detail),"%s: %lu min",locationName(confirmIndex),(unsigned long)tripMinutes(confirmIndex));break;
     default:break;
     }return c;
 }
 void menuIcon(unsigned icon,int x,int y,uint32_t now){
     int bob=(now/350)%2; // small motion only, keeps text and hit targets steady
     switch(icon){
-    case 0:drawSprite(clipData(Clip::Happy).steps[2].frame,x-8,y-10,false);break;
+    case 0:{const char* art=SPRITES[clipData(Clip::Happy).steps[2].frame];for(int yy=0;yy<20;yy++)for(int xx=0;xx<20;xx++){int n=0;for(int dy=0;dy<2;dy++)for(int dx=0;dx<2;dx++)if(spriteLit(art,xx*2+dx,yy*2+dy))++n;if(n>=2)display.drawPixel(x+3+xx,y+yy);}break;}
     case 1:display.drawCircle(x+12,y+11,10);display.drawLine(x+12,y+11,x+12,y+4);display.drawLine(x+12,y+11,x+18,y+11);display.drawHLine(x+9,y-1,7);break;
     case 2:case 3:display.drawRFrame(x+3,y,19,22,2);for(int j=5;j<20;j+=6){display.drawLine(x+6,y+j,x+8,y+j+2);display.drawLine(x+8,y+j+2,x+11,y+j-2);display.drawHLine(x+13,y+j,6);}break;
     case 4:display.drawRFrame(x+7,y+1,13,13,2);display.drawFrame(x+2,y+3,6,7);display.drawFrame(x+19,y+3,6,7);display.drawVLine(x+13,y+14,6);display.drawHLine(x+6,y+21,15);break;
@@ -416,7 +422,7 @@ void menuIcon(unsigned icon,int x,int y,uint32_t now){
 void centerLine(int y,const char* str){int x=(128-display.getStrWidth(str))/2;display.drawStr(x<0?0:x,y,str);}
 void drawNavigation(uint32_t now){
     unsigned count=menuCount(nav.page);if(nav.index>=count)nav.index=0;
-    MenuCard c=card(nav.page,nav.index);
+    MenuCard c=card(nav.page,nav.index);shownRevision=work.revision;shownPage=nav.page;shownIndex=nav.index;
     display.setFont(u8g2_font_5x7_tr);display.drawStr(2,8,pageName(nav.page));
     char n[12];snprintf(n,sizeof(n),"%u/%u",unsigned(nav.index)+1,count);display.drawStr(127-display.getStrWidth(n),8,n);
     display.drawHLine(0,10,128);
@@ -435,9 +441,10 @@ void persistMenu(bool ok,uint32_t before,uint32_t coins,uint32_t now){
     else toast("Already done",now);
 }
 void executeMenu(Page page,unsigned i,uint32_t now,bool confirmed=false){
+    if(page==Page::Habits||page==Page::Tasks)i=listSlot(page,i);
     const uint32_t before=work.revision,coins=pet.coins,day=localDay();bool ok=false;
     if(page==Page::Root){nav.enter(ROOT_PAGES[i],now);return;}
-    if(page==Page::Care){static const Action a[]={Action::Feed,Action::Pet,Action::Play,Action::Rest};nav.enter(Page::Home,now);applyAction(a[i],now);return;}
+    if(page==Page::Care){static const Action a[]={Action::Feed,Action::Pet,Action::Play,Action::Rest};if(applyAction(a[i],now))nav.enter(Page::Home,now);else toast("Give bunny a moment",now);return;}
     if(page==Page::Help||page==Page::Bag||page==Page::Stats||page==Page::Network){toast("Tap next / hold back",now);return;}
     if(page==Page::Studio){if(work.focusDeadline){toast("Pause focus first",now);return;}life.preview(Clip(i),now);nav.enter(Page::Home,now);return;}
     if(!prefsOK){toast("Storage unavailable",now);return;}
@@ -447,7 +454,7 @@ void executeMenu(Page page,unsigned i,uint32_t now,bool confirmed=false){
     case Page::Habits:if(i<WORK_SLOTS){const Habit& h=work.habits[i];if(h.title[0]&&h.progress<h.target)ok=work.progressHabit(i,h.progress+1,day,pet);}break;
     case Page::Tasks:if(i<WORK_SLOTS)ok=work.finishTask(i,day,pet);break;
     case Page::Quests:ok=i?work.claimWeekly(day,pet):work.claim(day,pet);break;
-    case Page::World:if(adventure.active()){ok=adventure.collect(utcNow(),pet);}else if(confirmed)ok=work.today(day)&&adventure.start(i,utcNow(),esp_random());if(ok)work.changed();break;
+    case Page::World:if(adventure.active()){ok=work.today(day)&&adventure.collect(utcNow(),pet);}else if(confirmed)ok=work.today(day)&&adventure.start(i,utcNow(),esp_random());if(ok)work.changed();break;
     case Page::Shop:ok=work.owned&(1<<i)?work.equip(i,!(work.equipped&(1<<i))):confirmed&&work.buy(i,pet);break;
     case Page::Settings:if(i==0){adventure.brightness=adventure.brightness==30?90:adventure.brightness==90?180:30;display.setContrast(adventure.brightness);work.changed();ok=true;}else{presence=i==1?"Home":"Away";presenceAt=millis();if(i==1)life.greet(now);toast("Presence updated",now);return;}break;
     default:break;
@@ -458,12 +465,13 @@ void executeMenu(Page page,unsigned i,uint32_t now,bool confirmed=false){
 }
 void navigate(Gesture g,uint32_t now){
     nav.lastInput=now;toastText[0]=0;
-    if(nav.page==Page::Home){if(g==Gesture::Tap)applyAction(Action::Pet,now);else nav.enter(Page::Root,now);return;}
+    if(nav.page==Page::Home){if(g==Gesture::Tap)applyAction(Action::Pet,now);else nav.enter(g==Gesture::Hold?Page::Focus:Page::Root,now);return;}
     if(g==Gesture::Hold){nav.back(now);return;}
     unsigned count=menuCount(nav.page);if(nav.index>=count)nav.index=0;
     if(g==Gesture::Tap){nav.next(count,now);return;}
     if(g!=Gesture::Double)return;
     if(nav.page==Page::Confirm){bool yes=nav.index==1;nav.back(now);if(yes){if(confirmRevision!=work.revision){toast("Changed - try again",now);return;}executeMenu(confirmPage,confirmIndex,now,true);}return;}
+    if(shownPage!=nav.page||shownIndex!=nav.index||shownRevision!=work.revision){toast("Updated - select again",now);return;}
     executeMenu(nav.page,nav.index,now);
 }
 

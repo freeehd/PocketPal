@@ -16,14 +16,14 @@ public:
         if(!armed){if(!raw&&now-change>=Debounce){stable=false;armed=true;}return Gesture::None;}
         if(raw!=stable&&now-change>=Debounce){
             stable=raw;
-            if(stable){down=now;held=false;second=pending&&now-up<=DoubleWindow;}
+            if(stable){down=now;held=false;second=pending&&change-up<=DoubleWindow;}
             else if(!held){
                 if(second){pending=second=false;return Gesture::Double;}
                 pending=true;up=now;
             }
         }
         if(stable&&raw&&!held&&now-down>=HoldTime){held=true;pending=second=false;return Gesture::Hold;}
-        if(pending&&!stable&&!raw&&now-up>=DoubleWindow){pending=false;return Gesture::Tap;}
+        if(pending&&!second&&now-up>=DoubleWindow&&(!raw||change-up>DoubleWindow)){pending=false;return Gesture::Tap;}
         return Gesture::None;
     }
 };
