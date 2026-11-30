@@ -28,7 +28,7 @@ inline MotionSample sampleClip(Clip clip,uint32_t ms){
 }
 class Life {
     uint32_t started=0,span=0,clipAt=0,seed=1,serial=0;
-    bool initialized=false,moving=false,previewing=false,pendingCare=false;
+    bool initialized=false,moving=false,previewing=false,pendingCare=false,focusWanted=false,focusReading=false;
     Action queuedCare=Action::Pet;
     Activity current=Activity::Idle;
     Clip clip=Clip::Idle,previewClip=Clip::Idle;
@@ -70,7 +70,7 @@ class Life {
         setClip(primary(current),now);
     }
 public:
-    void begin(uint32_t now,uint32_t entropy){seed=entropy?entropy:1;anchor=from=to=destination=44;moving=false;previewing=false;pendingCare=false;initialized=true;current=Activity::Idle;started=now;span=4500;setClip(Clip::Idle,now);}
+    void begin(uint32_t now,uint32_t entropy){seed=entropy?entropy:1;anchor=from=to=destination=44;moving=false;previewing=false;pendingCare=false;focusWanted=focusReading=false;initialized=true;current=Activity::Idle;started=now;span=4500;setClip(Clip::Idle,now);}
     Activity activity()const{return current;}
     uint32_t elapsed(uint32_t now)const{return now-started;}
     Clip animation()const{return clip;}
@@ -82,8 +82,9 @@ public:
     int moveFrom()const{return moving?from:anchor;}
     int moveTo()const{return moving?to:anchor;}
     bool facingLeft()const{return moving&&to>from;}
-    void greet(uint32_t now){startActivity(Activity::Cuddle,now,4500,position(now));}
+    void greet(uint32_t now){if(focusWanted)return;startActivity(Activity::Cuddle,now,4500,position(now));}
     void react(Action a,uint32_t now){
+        if(focusWanted)return;
         // Care stats are applied by the caller immediately; finish airborne motion before changing pose.
         if(sample(now).lift<0){queuedCare=a;pendingCare=true;return;}
         pendingCare=false;int x=position(now);
@@ -92,10 +93,20 @@ public:
         if(a!=Action::Rest&&(clip==Clip::Wake||clip==Clip::SlowRise)){setClip(primary(current),now);}
     }
     void preview(Clip c,uint32_t now){
+        if(focusWanted)return;
         pendingCare=false;anchor=position(now);from=to=destination=anchor;moving=false;previewing=true;current=Activity::Preview;started=now;span=6000;previewClip=c;if(c==Clip::Hop){destination=anchor>=48?anchor-16:anchor+16;hopToward(now);}else setClip(c,now);
+    }
+    void setFocus(bool active,uint32_t now){
+        focusWanted=active;
+        if(!active&&focusReading){focusReading=false;startActivity(Activity::Idle,now,1200,position(now));}
     }
     void tick(const Pet& pet,uint32_t now,bool night){
         if(!initialized)begin(now,1);
+        if(focusWanted){
+            if(!focusReading){if(sample(now).lift<0)return;pendingCare=false;anchor=position(now);from=to=destination=anchor;moving=previewing=false;current=Activity::Read;focusReading=true;started=now;setClip(Clip::Read,now);}
+            else if(now-clipAt>=clipData(clip).total)setClip(clip==Clip::Read?Clip::PageTurn:Clip::Read,now);
+            return;
+        }
         if(pendingCare&&sample(now).lift==0){Action a=queuedCare;pendingCare=false;react(a,now);return;}
         // Finish the current short clip before selecting a new autonomous action.
         if(now-clipAt<clipData(clip).total)return;

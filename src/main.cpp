@@ -53,6 +53,7 @@ Preferences prefs;
 Pet pet;
 Productivity work;
 Life life;
+char reminderText[TITLE_SIZE]={};uint32_t reminderAt=0;
 uint32_t utcNow(){time_t t=time(nullptr);return t>=1700000000&&int64_t(t)<=UINT32_MAX?uint32_t(t):0;}
 uint32_t localDay(){uint32_t t=utcNow();return t&&pet.zoneSet?uint32_t((int64_t(t)+int64_t(pet.utcOffset)*60)/86400):0;}
 const char* presence="Unknown";
@@ -122,7 +123,8 @@ void pollFSR(uint32_t now){
 // Legacy ABI is kept only for importing the original preview save.
 struct LegacySave { uint32_t magic; uint8_t happiness,energy,fullness,bond; uint32_t xp,coins,ageMinutes; };
 static_assert(sizeof(LegacySave)==20,"legacy layout");
-const char* const SAVE_KEYS[]={"pet-v4-a","pet-v4-b"};
+const char* const SAVE_KEYS[]={"pet-v5-a","pet-v5-b"};
+const char* const V4_KEYS[]={"pet-v4-a","pet-v4-b"};
 const char* const V3_KEYS[]={"pet-v3-a","pet-v3-b"};
 const char* const V2_KEYS[]={"pet-v2-a","pet-v2-b"};
 bool readSave(const char* key,Pet& out,uint32_t& seq){
@@ -137,7 +139,8 @@ bool readSave(const char* key,Pet& out,uint32_t& seq){
 bool readWorld(const char* key,Pet& p,Productivity& w,uint32_t& seq){
     if(!prefs.isKey(key))return false;
     uint8_t b[WORLD_SAVE_SIZE];
-    if(prefs.getBytesLength(key)!=sizeof(b)||prefs.getBytes(key,b,sizeof(b))!=sizeof(b)||!decodeWorld(b,sizeof(b),p,w,seq)){
+    size_t n=prefs.getBytesLength(key);
+    if((n!=sizeof(b)&&n!=V4_WORLD_SIZE)||prefs.getBytes(key,b,n)!=n||!decodeWorld(b,n,p,w,seq)){
         Serial.printf("[save] Invalid combined slot %s\n",key);return false;
     }return true;
 }
@@ -169,6 +172,8 @@ void loadPet(){
         Serial.printf("[save] RESTORED slot=%s gen=%lu bond=%u age=%lu happiness=%u energy=%u fullness=%u\n",SAVE_KEYS[activeSaveSlot],(unsigned long)saveGeneration,unsigned(pet.bond),(unsigned long)pet.ageMinutes,unsigned(pet.happiness),unsigned(pet.energy),unsigned(pet.fullness));
         return;
     }
+    const bool v4a=readWorld(V4_KEYS[0],a,wa,sa),v4b=readWorld(V4_KEYS[1],b,wb,sb);
+    if(v4a||v4b){bool takeB=v4b&&(!v4a||newerSave(sb,sa));pet=takeB?b:a;work=takeB?wb:wa;saveGeneration=takeB?sb:sa;dirty=true;Serial.println("[save] RESTORED v4; migrating v5");savePet("v5-migration");return;}
     const bool v3a=readSave(V3_KEYS[0],a,sa),v3b=readSave(V3_KEYS[1],b,sb);
     if(v3a||v3b){bool takeB=v3b&&(!v3a||newerSave(sb,sa));pet=takeB?b:a;saveGeneration=takeB?sb:sa;dirty=true;Serial.println("[save] RESTORED v3; migrating to combined v4");savePet("v4-migration");return;}
     const bool oldA=readSave(V2_KEYS[0],a,sa),oldB=readSave(V2_KEYS[1],b,sb);
@@ -221,6 +226,9 @@ void drawHabitat(uint32_t now){
     display.drawHLine(0,53,128);
     display.drawFrame(9,45,9,8);display.drawVLine(13,35,10);display.drawLine(13,40,8,36);display.drawLine(13,39,18,34);
     display.drawRFrame(101,43,25,10,2);display.drawRFrame(103,39,9,5,2);display.drawHLine(112,46,12);
+    if(work.equipped&1){display.drawHLine(103,33,13);display.drawVLine(109,34,8);display.drawLine(103,33,106,26);display.drawLine(116,33,113,26);display.drawHLine(106,26,8);}
+    if(work.equipped&2){display.drawHLine(99,21,24);for(int x=101;x<121;x+=5)display.drawFrame(x,13,4,8);}
+    if(work.equipped&4){display.drawCircle(8,35,2);display.drawCircle(15,33,2);display.drawPixel(8,35);display.drawPixel(15,33);}
     int x=life.position(now);
     MotionSample sample=life.sample(now);
     // Contact shadow remains on floor as the bunny arcs above it.
@@ -238,7 +246,9 @@ void drawHabitat(uint32_t now){
         uint32_t t=utcNow(),remain=t&&work.focusDeadline>t?work.focusDeadline-t:0;
         char timer[26];if(!t)snprintf(timer,sizeof(timer),"Focus: syncing time");else snprintf(timer,sizeof(timer),"Focus %02lu:%02lu",(unsigned long)(remain/60),(unsigned long)(remain%60));
         display.drawStr(0,63,timer);
-    }else{String ip=WiFi.status()==WL_CONNECTED?WiFi.localIP().toString():"Wi-Fi reconnecting";display.drawStr(0,63,ip.c_str());}
+    }else if(work.focusPaused){display.drawStr(0,63,"Focus paused");}
+    else if(reminderText[0]&&uint32_t(now-reminderAt)<8000){display.drawStr(0,63,reminderText);}
+    else{String ip=WiFi.status()==WL_CONNECTED?WiFi.localIP().toString():"Wi-Fi reconnecting";display.drawStr(0,63,ip.c_str());}
 }
 void render(){
     display.clearBuffer(); display.setFont(u8g2_font_5x7_tr); uint32_t now=millis();
@@ -260,19 +270,28 @@ void sendState(){
 void tickWork(){
     const uint32_t d=localDay();
     bool changed=work.roll(d);
-    if(work.finishFocus(utcNow(),d,pet)){changed=true;life.greet(millis());}
+    const bool finished=work.finishFocus(utcNow(),d,pet);
+    life.setFocus(work.focusDeadline!=0,millis());
+    if(finished){changed=true;life.greet(millis());}
+    uint32_t now=millis(),utc=utcNow();
+    if(!work.focusDeadline&&utc&&pet.zoneSet&&(!reminderText[0]||uint32_t(now-reminderAt)>=8000)){
+        unsigned minute=unsigned((int64_t(utc)/60+pet.utcOffset)%1440);
+        int i=work.dueReminder(d,minute);
+        if(i>=0){std::strncpy(reminderText,work.habits[i].title,TITLE_SIZE);reminderAt=now;changed=true;Serial.printf("[habit] Reminder: %s\n",reminderText);}
+    }
     if(changed){dirty=true;savePet("productivity-clock");}
 }
 void sendWork(){
     tickWork();
-    String json; if(!json.reserve(3000)){server.send(503,"application/json","{\"error\":\"memory\"}");return;}
+    String json; if(!json.reserve(4200)){server.send(503,"application/json","{\"error\":\"memory\"}");return;}
     char b[256];
     json="{\"revision\":"+String(work.revision)+",\"day\":"+String(work.day)+",\"clockReady\":"+(work.today(localDay())?"true":"false")+",\"utc\":"+String(utcNow())+",\"coins\":"+String(pet.coins)+",\"xp\":"+String(pet.xp);
-    json+=",\"focusDeadline\":"+String(work.focusDeadline)+",\"focusMinutes\":"+String(work.focusMinutes)+",\"due\":"+String(work.due())+",\"done\":"+String(work.done())+",\"claimed\":"+(work.questClaimed?"true":"false")+",\"saveStatus\":\""+String((!prefsOK||saveFault)?"error":dirty?"pending":"saved")+"\",\"habits\":[";
+    json+=",\"focusDeadline\":"+String(work.focusDeadline)+",\"focusMinutes\":"+String(work.focusMinutes)+",\"due\":"+String(work.due())+",\"done\":"+String(work.done())+",\"claimed\":"+(work.questClaimed?"true":"false")+",\"saveStatus\":\""+String((!prefsOK||saveFault)?"error":dirty?"pending":"saved")+"\"";
+    json+=",\"paused\":"+String(work.focusPaused)+",\"weeklyDays\":"+String(work.weeklyDays)+",\"weeklyClaimed\":"+(work.weeklyClaimed?"true":"false")+",\"owned\":"+String(work.owned)+",\"equipped\":"+String(work.equipped)+",\"reminder\":\""+String(reminderText)+"\",\"habits\":[";
     bool first=true;
     for(unsigned i=0;i<WORK_SLOTS;i++){const Habit& h=work.habits[i];if(!h.title[0])continue;
         if(!first)json+=',';first=false;
-        snprintf(b,sizeof(b),"{\"slot\":%u,\"title\":\"%s\",\"kind\":%u,\"days\":%u,\"target\":%lu,\"progress\":%lu,\"streak\":%lu,\"due\":%s}",i,h.title,unsigned(h.kind),unsigned(h.days),(unsigned long)h.target,(unsigned long)h.progress,(unsigned long)h.streak,scheduled(h,work.day)?"true":"false");json+=b;
+        snprintf(b,sizeof(b),"{\"slot\":%u,\"title\":\"%s\",\"kind\":%u,\"days\":%u,\"target\":%lu,\"progress\":%lu,\"streak\":%lu,\"due\":%s,\"dueHistory\":%u,\"doneHistory\":%u,\"reminder\":%u}",i,h.title,unsigned(h.kind),unsigned(h.days),(unsigned long)h.target,(unsigned long)h.progress,(unsigned long)h.streak,scheduled(h,work.day)?"true":"false",unsigned(h.dueHistory),unsigned(h.doneHistory),unsigned(h.reminder));json+=b;
     }
     json+="],\"tasks\":[";first=true;
     for(unsigned i=0;i<WORK_SLOTS;i++){const Task& t=work.tasks[i];if(!t.title[0])continue;if(!first)json+=',';first=false;
@@ -300,8 +319,15 @@ void mutateWork(){
     else if(op=="questClaim")ok=work.claim(day,pet);
     else if(op=="focusStart"&&numberArg("minutes",value))ok=work.startFocus(utcNow(),day,value);
     else if(op=="focusCancel")ok=work.cancelFocus();
+    else if(op=="focusPause")ok=work.pauseFocus(utcNow());
+    else if(op=="focusResume")ok=work.resumeFocus(utcNow(),day);
+    else if(op=="reminder"&&numberArg("slot",i)&&numberArg("value",value))ok=work.setReminder(i,value);
+    else if(op=="history"&&numberArg("slot",i)&&numberArg("offset",k)&&numberArg("value",value)&&value<=1)ok=work.correctHistory(i,k,value!=0,day);
+    else if(op=="weeklyClaim")ok=work.claimWeekly(day,pet);
+    else if(op=="buy"&&numberArg("slot",i))ok=work.buy(i,pet);
+    else if(op=="equip"&&numberArg("slot",i)&&numberArg("value",value)&&value<=1)ok=work.equip(i,value!=0);
     if(!ok){server.send(400,"application/json","{\"error\":\"invalid action, capacity or clock unavailable\"}");return;}
-    if(work.revision!=before){dirty=true;savePet("productivity");if(pet.coins!=coins)life.greet(millis());}
+    if(work.revision!=before){dirty=true;savePet("productivity");life.setFocus(work.focusDeadline!=0,millis());if(pet.coins>coins)life.greet(millis());}
     sendWork();
 }
 
@@ -318,7 +344,7 @@ void routes(){
         for(unsigned i=0;i<clip.count;i++)body+=SPRITES[clip.steps[i].frame];
         server.sendHeader("Cache-Control","no-store");server.send(200,"text/plain",body);
     });
-    server.on("/api/preview",HTTP_POST,[]{if(!auth(true))return;String id=server.arg("id");if(setupMode||id.length()>2||!id.length()||strspn(id.c_str(),"0123456789")!=id.length()||id.toInt()>=uint8_t(Clip::Count)){server.send(400,"application/json","{\"error\":\"invalid preview\"}");return;}life.preview(Clip(id.toInt()),millis());sendState();});
+    server.on("/api/preview",HTTP_POST,[]{if(!auth(true))return;String id=server.arg("id");if(setupMode||work.focusDeadline||id.length()>2||!id.length()||strspn(id.c_str(),"0123456789")!=id.length()||id.toInt()>=uint8_t(Clip::Count)){server.send(400,"application/json","{\"error\":\"invalid preview\"}");return;}life.preview(Clip(id.toInt()),millis());sendState();});
     server.on("/api/profile",HTTP_POST,[]{if(!auth(true))return;String n=server.arg("name"),z=server.arg("offset");char* tail=nullptr;long offset=strtol(z.c_str(),&tail,10);
         if(!Pet::validName(n.c_str())||!z.length()||!tail||*tail||offset< -720||offset>840){server.send(400,"application/json","{\"error\":\"invalid name or timezone\"}");return;}
         Pet old=pet;memset(pet.name,0,sizeof(pet.name));memcpy(pet.name,n.c_str(),n.length());pet.utcOffset=int16_t(offset);pet.zoneSet=true;
@@ -373,8 +399,8 @@ void loop(){
     server.handleClient();uint32_t now=millis();pollFSR(now);now=millis();
     if(!clockStarted&&WiFi.status()==WL_CONNECTED){configTime(0,0,"pool.ntp.org","time.nist.gov");clockStarted=true;}
     if(uint32_t(now-presenceAt)>=12u*60u*60u*1000u){presence="Unknown";presenceAt=now;}
-    life.tick(pet,now,nightTime());
     tickWork();
+    life.tick(pet,millis(),nightTime());
     if(uint32_t(now-lastDiagnostic)>=5000){lastDiagnostic=now;Serial.printf("[animation] frames=%lu transfers=%lu unchanged=%lu avg_us=%lu peak_us=%lu missed=%lu bus=%lu\n",(unsigned long)displayFrames,(unsigned long)displayTransfers,(unsigned long)displaySkipped,(unsigned long)(displayTransfers?displayMicros/displayTransfers:0),(unsigned long)displayPeak,(unsigned long)missedFrames,(unsigned long)POCKETPAL_I2C_HZ);missedFrames=0;displayFrames=displayTransfers=displaySkipped=displayMicros=displayPeak=0;Serial.printf("[status] uptime=%lus heap=%lu mode=%d STA=%d AP=%s clients=%u IP=%s\n",(unsigned long)(now/1000),(unsigned long)ESP.getFreeHeap(),int(WiFi.getMode()),int(WiFi.status()),apReady?"ready":"off",unsigned(WiFi.softAPgetStationNum()),(setupMode?WiFi.softAPIP():WiFi.localIP()).toString().c_str());}if(restarting&&uint32_t(now-restartAt)>1000)ESP.restart();
     if(uint32_t(now-lastMinute)>=60000){lastMinute+=60000;pet.minute();dirty=true;}
     if(dirty&&uint32_t(millis()-lastSave)>=(saveFault?5000u:60000u))savePet(saveFault?"retry":"periodic");
