@@ -86,3 +86,7 @@ g++ -std=c++11 -Wall -Wextra -Werror -Iinclude tests/life_test.cpp -o life_test
 ```
 
 The portable simulation test covers stat boundaries, mood priority, interaction, survival during seven simulated powered-on days and age overflow. The web page uses no third-party CDN. GitHub Actions compiles ESP32 firmware and executes portable tests; latest Motion 60 baseline CI passed. Physical board regression remains pending.
+
+## Physical navigation and adventures
+
+See [one-button navigation and Phase 4](docs/NAVIGATION.md). Tap to pet, double tap or hold to open the menu; tap next, double select, hold back. Three timed destinations, collection bag, and V6 migration.
