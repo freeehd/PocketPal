@@ -228,7 +228,18 @@ void flushDisplay(){
     }
     ++displayTransfers;uint32_t us=micros()-start;displayMicros+=us;if(us>displayPeak)displayPeak=us;
 }
+void drawFocusHome(uint32_t now){
+    display.setFont(u8g2_font_5x7_tr);display.drawStr(2,7,"Focus together");
+    uint32_t u=utcNow(),r=u&&work.focusDeadline>u?work.focusDeadline-u:0,total=work.focusMinutes*60;
+    char t[16];snprintf(t,sizeof(t),"%02lu:%02lu",(unsigned long)(r/60),(unsigned long)(r%60));
+    display.setFont(u8g2_font_10x20_tr);display.drawStr(2,33,u?t:"--:--");
+    display.setFont(u8g2_font_5x7_tr);display.drawStr(2,44,u?"Reading":"Syncing time");
+    display.drawFrame(2,48,73,5);if(u&&total>r)display.drawBox(3,49,unsigned(71ULL*(total-r)/total),3);
+    drawSprite(life.frame(now),86,13+life.sample(now).lift,life.facingLeft());
+    display.drawHLine(0,55,128);display.drawStr(2,63,"Hold: controls");display.drawStr(93,63,"2 Menu");
+}
 void drawHabitat(uint32_t now){
+    if(work.focusDeadline){drawFocusHome(now);return;}
     bool night=nightTime();
     bool away=adventure.active()&&!adventure.ready(utcNow())&&!work.focusDeadline;
     if(away){
@@ -253,10 +264,10 @@ void drawHabitat(uint32_t now){
     if(sample.lift<0){int w=18+sample.lift;display.drawHLine(x+20-w/2,53,w);}
     drawSprite(sample.frame,x,14+sample.lift,life.facingLeft());
     display.setFont(u8g2_font_5x7_tr);
-    const char* label=away?locationName(adventure.destination):activityName(life.activity());int tx=128-display.getStrWidth(label);if(tx<0)tx=0;
+    const char* label=away?locationName(adventure.destination):activityName(life.activity());char clockLabel[12];uint32_t utc=utcNow();if(utc&&pet.zoneSet){unsigned min=unsigned((int64_t(utc)/60+pet.utcOffset+1440)%1440);snprintf(clockLabel,sizeof(clockLabel),"%02u:%02u",min/60,min%60);}else snprintf(clockLabel,sizeof(clockLabel),"--:--");int tx=128-display.getStrWidth(clockLabel);
     char shortName[17];std::strncpy(shortName,pet.name,sizeof(shortName));shortName[16]=0;
     while(display.getStrWidth(shortName)>tx-4&&shortName[0])shortName[std::strlen(shortName)-1]=0;
-    display.drawStr(0,7,shortName);display.drawStr(tx,7,label);
+    display.drawStr(0,7,shortName);display.drawStr(tx,7,clockLabel);if(WiFi.status()==WL_CONNECTED){display.drawPixel(tx-4,3);display.drawHLine(tx-6,5,5);}
     if(life.animation()==Clip::Sleep||life.animation()==Clip::Dream||life.animation()==Clip::SleepSigh){uint32_t t=life.phase(now);int dy=int(t/550);display.drawStr(x+29,22-dy,"z");display.drawStr(x+35,16-dy,"Z");}
     if(life.activity()==Activity::Cuddle){int h=x+30;display.drawBox(h,12,2,2);display.drawBox(h+3,12,2,2);display.drawBox(h,14,5,1);display.drawBox(h+1,15,3,1);display.drawPixel(h+2,16);}
     if(life.activity()==Activity::Curious)display.drawStr(x+35,15,"?");
@@ -268,7 +279,7 @@ void drawHabitat(uint32_t now){
     else if(adventure.ready(utcNow())){display.drawStr(0,63,"Loot ready! 2x menu");}
     else if(away){char t[26];uint32_t u=utcNow();if(u)snprintf(t,sizeof(t),"Trip %lu min left",(unsigned long)((adventure.deadline-u+59)/60));else snprintf(t,sizeof(t),"Trip: syncing time");display.drawStr(0,63,t);}
     else if(reminderText[0]&&uint32_t(now-reminderAt)<8000){display.drawStr(0,63,reminderText);}
-    else{display.drawStr(0,63,(now/4500)%2?"Hold: focus shortcut":"Tap pet | 2x menu");}
+    else{display.drawStr(0,63,label);display.drawStr(93,63,"2 Menu");}
 }
 void drawNavigation(uint32_t now);
 void render(){
@@ -363,6 +374,15 @@ void mutateWork(){
 struct MenuCard {char title[26],detail[26];uint8_t icon;};
 const Page ROOT_PAGES[]={Page::Care,Page::Focus,Page::Habits,Page::Tasks,Page::Quests,Page::World,Page::Bag,Page::Shop,Page::Stats,Page::Settings,Page::Network,Page::Studio,Page::Help};
 const char* ROOT_NAMES[]={"Care","Focus","Habits","Tasks","Quests","Adventures","Inventory","Shop","Rabbit stats","Settings","Network","Animation studio","How to use"};
+const Page LAUNCH[]={Page::RabbitGroup,Page::TodayGroup,Page::WorldGroup,Page::DeviceGroup};
+const char* LAUNCH_NAMES[]={"Rabbit","Today","World","Device"};
+const Page RABBIT_GROUP[]={Page::Care,Page::Stats};
+const Page TODAY_GROUP[]={Page::Focus,Page::Habits,Page::Tasks,Page::Quests};
+const Page WORLD_GROUP[]={Page::World,Page::Bag,Page::Shop};
+const Page DEVICE_GROUP[]={Page::Settings,Page::Network,Page::Studio,Page::Help};
+const Page* groupItems(Page p,unsigned& n){
+    switch(p){case Page::RabbitGroup:n=2;return RABBIT_GROUP;case Page::TodayGroup:n=4;return TODAY_GROUP;case Page::WorldGroup:n=3;return WORLD_GROUP;case Page::DeviceGroup:n=4;return DEVICE_GROUP;default:n=0;return nullptr;}
+}
 const char* ROOT_HINTS[]={"Feed, pet, play, rest","Read together","Daily progress","Finish a task","Claim your rewards","Explore the world","Your discoveries","Decorate the burrow","How is your bunny?","Screen and presence","Open the web app","Preview the rabbit","One button, 3 gestures"};
 const char* CLIP_NAMES[]={"Breathing","Blink","Ear twitch","Sniffing","Curious","Happy","Hop","Settling down","Sleeping","Waking","Eating","Grooming","Reading","Gardening","Stretching","Yawning","Waving","Playful binky","Loafing","Looking around","Surprised","Shy","Tiny sneeze","Ear shake","Digging","Dancing","Listening","Tail wiggle","Peekaboo","Cozy flop","Double blink","Left ear perk","Right ear perk","Dreaming","Drowsy","Nuzzling","Tiny hop","Happy sway","Watching the window","Looking back","Snack break","Paw washing","Alert loaf","Turning a page","Watering pause","Cuddle rest","Sleepy loaf","Sleepy sigh","Tucking paws","Slow rise"};
 static_assert(sizeof(CLIP_NAMES)/sizeof(CLIP_NAMES[0])==uint8_t(Clip::Count),"clip names");
@@ -375,15 +395,18 @@ Page confirmPage=Page::Home;uint8_t confirmIndex=0;
 uint32_t shownRevision=0;Page shownPage=Page::Home;uint8_t shownIndex=0;
 void toast(const char* text,uint32_t now){snprintf(toastText,sizeof(toastText),"%s",text);toastAt=now;}
 unsigned menuCount(Page page){
-    switch(page){case Page::Root:return sizeof(ROOT_PAGES)/sizeof(ROOT_PAGES[0]);case Page::Care:return 4;case Page::Focus:return work.focusDeadline||work.focusPaused?2:5;
-    case Page::Habits:case Page::Tasks:return listCount(page);case Page::Quests:return 2;case Page::World:return adventure.active()?1:LOCATIONS;case Page::Bag:return ITEMS;case Page::Shop:return 3;case Page::Settings:return 3;case Page::Stats:return 4;case Page::Network:return 2;case Page::Studio:return uint8_t(Clip::Count);case Page::Help:return 3;case Page::Confirm:return 2;default:return 1;}
+    unsigned n=0;if(groupItems(page,n))return n;
+    switch(page){case Page::Root:return 4;case Page::Care:return 4;case Page::Focus:return work.focusDeadline||work.focusPaused?2:5;
+    case Page::Habits:case Page::Tasks:return listCount(page);case Page::Quests:return 2;case Page::World:return adventure.active()?1:LOCATIONS;case Page::Bag:return ITEMS;case Page::Shop:return 3;case Page::Settings:return 3;case Page::Stats:return 1;case Page::Network:return 2;case Page::Studio:return uint8_t(Clip::Count);case Page::Help:return 3;case Page::Confirm:return 2;default:return 1;}
 }
-const char* pageName(Page page){for(unsigned i=0;i<sizeof(ROOT_PAGES)/sizeof(ROOT_PAGES[0]);i++)if(ROOT_PAGES[i]==page)return ROOT_NAMES[i];return page==Page::Root?"PocketPal":page==Page::Confirm?"Are you sure?":"PocketPal";}
+const char* pageName(Page page){for(unsigned i=0;i<4;i++)if(LAUNCH[i]==page)return LAUNCH_NAMES[i];for(unsigned i=0;i<sizeof(ROOT_PAGES)/sizeof(ROOT_PAGES[0]);i++)if(ROOT_PAGES[i]==page)return ROOT_NAMES[i];return page==Page::Root?"PocketPal":page==Page::Confirm?"Are you sure?":"PocketPal";}
 MenuCard card(Page page,unsigned i){
     MenuCard c{};c.icon=0;
     if(page==Page::Habits||page==Page::Tasks)i=listSlot(page,i);
+    unsigned n=0;const Page* group=groupItems(page,n);
+    if(group&&i<n){for(unsigned k=0;k<sizeof(ROOT_PAGES)/sizeof(ROOT_PAGES[0]);k++)if(ROOT_PAGES[k]==group[i]){snprintf(c.title,sizeof(c.title),"%s",ROOT_NAMES[k]);snprintf(c.detail,sizeof(c.detail),"%s",ROOT_HINTS[k]);c.icon=uint8_t(k);return c;}}
     switch(page){
-    case Page::Root:snprintf(c.title,sizeof(c.title),"%s",ROOT_NAMES[i]);snprintf(c.detail,sizeof(c.detail),"%s",ROOT_HINTS[i]);c.icon=uint8_t(i);break;
+    case Page::Root:snprintf(c.title,sizeof(c.title),"%s",LAUNCH_NAMES[i]);c.icon=uint8_t(i);break;
     case Page::Care:{const char* titles[]={"Feed","Pet","Play","Rest"};const char* hints[]={"A little snack","A little love","Let's have fun","Time to relax"};snprintf(c.title,sizeof(c.title),"%s",titles[i]);snprintf(c.detail,sizeof(c.detail),"%s",hints[i]);c.icon=0;break;}
     case Page::Focus:c.icon=1;if(work.focusDeadline||work.focusPaused){snprintf(c.title,sizeof(c.title),"%s",i?"Cancel session":work.focusDeadline?"Pause session":"Resume session");uint32_t now=utcNow(),r=work.focusPaused?work.focusPaused:now&&work.focusDeadline>now?work.focusDeadline-now:0;snprintf(c.detail,sizeof(c.detail),"%lu:%02lu remaining",(unsigned long)(r/60),(unsigned long)(r%60));}else{snprintf(c.title,sizeof(c.title),"%u minute focus",FOCUS_PRESETS[i]);snprintf(c.detail,sizeof(c.detail),"Read with your rabbit");}break;
     case Page::Habits:c.icon=2;if(i==WORK_SLOTS){snprintf(c.title,sizeof(c.title),"Manage on phone");snprintf(c.detail,sizeof(c.detail),"Add or edit habits");}else{const Habit& h=work.habits[i];snprintf(c.title,sizeof(c.title),"%s",h.title[0]?h.title:"Empty habit slot");if(h.title[0]){if(!scheduled(h,work.day))snprintf(c.detail,sizeof(c.detail),"Not due today");else snprintf(c.detail,sizeof(c.detail),"%lu/%lu %s",(unsigned long)h.progress,(unsigned long)h.target,h.progress==h.target?"done":"2x +1");}else snprintf(c.detail,sizeof(c.detail),"Add via web app");}break;
@@ -401,39 +424,93 @@ MenuCard card(Page page,unsigned i){
     default:break;
     }return c;
 }
-void menuIcon(unsigned icon,int x,int y,uint32_t now){
-    int bob=(now/350)%2; // small motion only, keeps text and hit targets steady
-    switch(icon){
-    case 0:{const char* art=SPRITES[clipData(Clip::Happy).steps[2].frame];for(int yy=0;yy<20;yy++)for(int xx=0;xx<20;xx++){int n=0;for(int dy=0;dy<2;dy++)for(int dx=0;dx<2;dx++)if(spriteLit(art,xx*2+dx,yy*2+dy))++n;if(n>=2)display.drawPixel(x+3+xx,y+yy);}break;}
-    case 1:display.drawCircle(x+12,y+11,10);display.drawLine(x+12,y+11,x+12,y+4);display.drawLine(x+12,y+11,x+18,y+11);display.drawHLine(x+9,y-1,7);break;
-    case 2:case 3:display.drawRFrame(x+3,y,19,22,2);for(int j=5;j<20;j+=6){display.drawLine(x+6,y+j,x+8,y+j+2);display.drawLine(x+8,y+j+2,x+11,y+j-2);display.drawHLine(x+13,y+j,6);}break;
-    case 4:display.drawRFrame(x+7,y+1,13,13,2);display.drawFrame(x+2,y+3,6,7);display.drawFrame(x+19,y+3,6,7);display.drawVLine(x+13,y+14,6);display.drawHLine(x+6,y+21,15);break;
-    case 5:display.drawTriangle(x+1,y+21,x+10,y+4,x+19,y+21);display.drawTriangle(x+12,y+21,x+21,y+9,x+27,y+21);display.drawCircle(x+22,y+2,3);break;
-    case 6:display.drawRFrame(x+2,y+7,23,15,2);display.drawRFrame(x+8,y,11,8,2);display.drawHLine(x+3,y+12,21);display.drawBox(x+11,y+10,5,5);break;
-    case 7:display.drawRFrame(x+2,y+8,23,14,2);for(int j=2;j<25;j+=5)display.drawBox(x+j,y+2,3,6);display.drawFrame(x+9,y+14,8,8);break;
-    case 8:for(int j=0;j<3;j++)display.drawBox(x+3+j*8,y+20-(j+1)*5,5,(j+1)*5);break;
-    case 9:for(int j=4;j<24;j+=8){display.drawHLine(x+1,y+j,25);display.drawBox(x+5+(j%3)*5,y+j-2,4,5);}break;
-    case 10:display.drawCircle(x+13,y+19,1);display.drawDisc(x+13,y+19,2);display.drawLine(x+6,y+12,x+13,y+6);display.drawLine(x+13,y+6,x+20,y+12);display.drawLine(x+1,y+8,x+13,y);display.drawLine(x+13,y,x+25,y+8);break;
-    case 11:display.drawRFrame(x+2,y+2,23,19,2);display.drawTriangle(x+10,y+7,x+10,y+16,x+18,y+11);break;
-    default:display.drawCircle(x+13,y+11,11);display.setFont(u8g2_font_6x12_tr);display.drawStr(x+10,y+15,"?");display.setFont(u8g2_font_5x7_tr);break;
+// Native OLED design system: 9px top strip, 45px content, 9px footer.
+// No oversized decorative icons. Selection is immediate; short underline grows on navigation.
+void smallIcon(unsigned k,int x,int y){
+    switch(k){
+    case 0:display.drawBox(x+1,y+2,3,3);display.drawBox(x+6,y+2,3,3);display.drawBox(x+1,y+5,8,2);display.drawHLine(x+2,y+7,6);display.drawHLine(x+3,y+8,4);display.drawHLine(x+4,y+9,2);break;
+    case 1:display.drawCircle(x+5,y+5,4);display.drawVLine(x+5,y+2,4);display.drawHLine(x+5,y+5,3);break;
+    case 2:case 3:display.drawFrame(x+1,y+1,9,9);display.drawLine(x+3,y+5,x+5,y+7);display.drawLine(x+5,y+7,x+8,y+3);break;
+    case 4:display.drawFrame(x+2,y+1,7,5);display.drawVLine(x+5,y+6,3);display.drawHLine(x+2,y+9,7);break;
+    case 5:display.drawTriangle(x,y+9,x+5,y+1,x+10,y+9);display.drawPixel(x+9,y+1);break;
+    case 6:display.drawRFrame(x+1,y+3,9,7,1);display.drawFrame(x+4,y+1,3,3);display.drawHLine(x+2,y+6,7);break;
+    case 7:display.drawFrame(x+1,y+4,9,6);display.drawHLine(x,y+3,11);display.drawVLine(x+5,y+6,4);break;
+    case 8:display.drawBox(x+1,y+7,2,3);display.drawBox(x+4,y+4,2,6);display.drawBox(x+7,y+1,2,9);break;
+    case 9:for(int i=0;i<3;i++){display.drawHLine(x,y+2+i*3,11);display.drawBox(x+2+i*2,y+1+i*3,2,3);}break;
+    case 10:display.drawLine(x,y+3,x+5,y);display.drawLine(x+5,y,x+10,y+3);display.drawLine(x+2,y+6,x+5,y+4);display.drawLine(x+5,y+4,x+8,y+6);display.drawPixel(x+5,y+9);break;
+    case 11:display.drawFrame(x,y+1,11,9);display.drawTriangle(x+4,y+3,x+4,y+8,x+8,y+5);break;
+    default:display.drawCircle(x+5,y+5,4);display.drawStr(x+3,y+8,"?");break;
     }
-    display.drawPixel(x+28,y+1+bob);
 }
+void fitText(int x,int y,int width,const char* text){
+    char b[64];snprintf(b,sizeof(b),"%s",text);unsigned n=strlen(b);
+    if(display.getStrWidth(b)>width){
+        while(n&&display.getStrWidth(b)+display.getStrWidth("~")>width)b[--n]=0;
+        if(n<sizeof(b)-1){b[n++]='~';b[n]=0;}
+    }display.drawStr(x,y,b);
+}
+void rightText(int x,int y,const char* str){display.drawStr(x-display.getStrWidth(str),y,str);}
 void centerLine(int y,const char* str){int x=(128-display.getStrWidth(str))/2;display.drawStr(x<0?0:x,y,str);}
+void meter(int x,int y,int w,unsigned value,unsigned total){display.drawFrame(x,y,w,5);if(total&&value)display.drawBox(x+1,y+1,int((uint64_t(w-2)*(value>total?total:value))/total),3);}
+void selectedBox(int x,int y,int w,int h,bool on){if(on){display.drawBox(x,y,w,h);display.setDrawColor(0);}else display.setDrawColor(1);}
+void tile(int x,int y,int w,int h,const char* name,const char* sub,unsigned icon,bool on){
+    selectedBox(x,y,w,h,on);
+    smallIcon(icon,x+3,y+3);
+    display.setFont(u8g2_font_5x7_tr);fitText(x+17,y+8,w-19,name);fitText(x+17,y+17,w-19,sub);
+    display.setDrawColor(1);
+}
 void drawNavigation(uint32_t now){
     unsigned count=menuCount(nav.page);if(nav.index>=count)nav.index=0;
-    MenuCard c=card(nav.page,nav.index);shownRevision=work.revision;shownPage=nav.page;shownIndex=nav.index;
-    display.setFont(u8g2_font_5x7_tr);display.drawStr(2,8,pageName(nav.page));
-    char n[12];snprintf(n,sizeof(n),"%u/%u",unsigned(nav.index)+1,count);display.drawStr(127-display.getStrWidth(n),8,n);
-    display.drawHLine(0,10,128);
-    // One item at a time, generous icon, full-width text, and an explicit selected position.
-    menuIcon(c.icon,51,13,now);
-    display.setFont(u8g2_font_6x12_tr);if(display.getStrWidth(c.title)>126)display.setFont(u8g2_font_5x7_tr);centerLine(44,c.title);
-    display.setFont(u8g2_font_5x7_tr);centerLine(53,c.detail);
-    if(toastText[0]&&now-toastAt<1800){display.setDrawColor(1);display.drawBox(0,54,128,10);display.setDrawColor(0);centerLine(62,toastText);display.setDrawColor(1);}
-    else centerLine(63,"1 Next  2 OK  Hold Back");
-    if(fsr.pressing()){unsigned w=unsigned(fsr.holdElapsed(now)*128/GestureInput::HoldTime);display.drawHLine(0,11,w>128?128:w);}
-    else if(count>1){int x=int(nav.index*128/count);int w=int(128/count);display.drawHLine(x,55,w>0?w:1);}
+    shownRevision=work.revision;shownPage=nav.page;shownIndex=nav.index;
+    display.setFont(u8g2_font_5x7_tr);display.drawStr(2,7,pageName(nav.page));
+    char n[32];snprintf(n,sizeof(n),"%u/%u",unsigned(nav.index)+1,count);rightText(126,7,n);
+    display.drawHLine(0,9,128);
+    if(nav.page==Page::Root){
+        snprintf(n,sizeof(n),"%u/%u",work.done(),work.due());
+        tile(0,11,63,21,"Rabbit","Care",0,nav.index==0);
+        tile(65,11,63,21,"Today",n,2,nav.index==1);
+        tile(0,33,63,21,"World",adventure.ready(utcNow())?"Loot!":adventure.active()?"Away":"Explore",5,nav.index==2);
+        tile(65,33,63,21,"Device","Setup",9,nav.index==3);
+    }else if(nav.page==Page::Care){
+        const char* names[]={"Feed","Pet","Play","Rest"};const char* subs[]={"Snack","Love","Fun","Nap"};unsigned icons[]={6,0,11,1};
+        for(unsigned i=0;i<4;i++)tile((i%2)*65,11+(i/2)*22,63,21,names[i],subs[i],icons[i],nav.index==i);
+    }else if(nav.page==Page::Stats){
+        const char* names[]={"Happy","Energy","Food","Bond"};unsigned v[]={pet.happiness,pet.energy,pet.fullness,pet.bond};
+        for(unsigned i=0;i<4;i++){int y=12+i*10;display.drawStr(2,y+7,names[i]);meter(42,y+2,60,v[i],100);snprintf(n,sizeof(n),"%u",v[i]);rightText(126,y+7,n);}
+    }else if(nav.page==Page::Focus&&(work.focusDeadline||work.focusPaused)){
+        uint32_t u=utcNow(),r=work.focusPaused?work.focusPaused:u&&work.focusDeadline>u?work.focusDeadline-u:0;
+        snprintf(n,sizeof(n),"%02lu:%02lu",(unsigned long)(r/60),(unsigned long)(r%60));
+        display.setFont(u8g2_font_9x15_tr);display.drawStr(4,28,u||work.focusPaused?n:"--:--");
+        display.setFont(u8g2_font_5x7_tr);display.drawStr(4,39,work.focusPaused?"Paused":"Reading together");
+        uint32_t total=work.focusMinutes*60;meter(4,42,70,total>r?total-r:0,total);
+        // Actual approved sprite, cropped to its 20px thumbnail so controls stay readable.
+        const char* art=SPRITES[life.frame(now)%SPRITE_COUNT];for(int y=0;y<20;y++)for(int x=0;x<20;x++)if(spriteLit(art,x*2+1,y*2+1))display.drawPixel(101+x,14+y);
+        selectedBox(77,37,50,8,nav.index==0);fitText(79,44,48,work.focusDeadline?"Pause":"Resume");display.setDrawColor(1);
+        selectedBox(77,46,50,8,nav.index==1);display.drawStr(79,53,"Cancel");display.setDrawColor(1);
+    }else if(nav.page==Page::Confirm){
+        MenuCard c=card(nav.page,nav.index);fitText(3,21,122,c.detail);
+        display.drawStr(3,31,"Choose then double tap");
+        tile(0,34,63,20,"No","Back",0,nav.index==0);tile(65,34,63,20,"Yes","Confirm",2,nav.index==1);
+    }else{
+        // Show three adjacent choices with titles and contextual details. Selected row includes a
+        // second line; neighboring rows remain visible. Long titles get measured truncation.
+        unsigned first=windowStart(nav.index,count);unsigned y=11;
+        for(unsigned i=first;i<count&&i<first+3;i++){
+            MenuCard c=card(nav.page,i);bool on=i==nav.index;unsigned height=on?21:11;
+            selectedBox(0,y,125,height,on);smallIcon(c.icon,3,y+(on?4:0));
+            fitText(17,y+8,106,c.title);
+            if(on)fitText(17,y+17,106,c.detail);
+            display.setDrawColor(1);y+=height;
+        }
+        if(count>3){display.drawVLine(127,11,43);unsigned y=11+unsigned(40u*nav.index/(count-1));display.drawBox(126,y,2,3);}
+        if(nav.page==Page::Bag&&count==0)display.drawStr(4,30,"No discoveries yet");
+    }
+    display.setFont(u8g2_font_5x7_tr);display.setDrawColor(1);
+    if(toastText[0]&&now-toastAt<1800){display.drawBox(0,55,128,9);display.setDrawColor(0);centerLine(62,toastText);display.setDrawColor(1);}
+    else {display.drawHLine(0,55,128);if(nav.page==Page::Stats)centerLine(63,"2 OK / Hold Back");else{display.drawStr(2,63,"1 Next");rightText(65,63,"2 OK");rightText(126,63,"Hold Back");}}
+    if(fsr.pressing()){unsigned w=unsigned(fsr.holdElapsed(now)*128/GestureInput::HoldTime);display.drawHLine(0,54,w>128?128:w);}
+    else if(fsr.waiting())display.drawHLine(0,54,14);
+    else if(now-nav.changedAt<160){unsigned w=(now-nav.changedAt)*32/160;display.drawHLine(0,10,w);}
 }
 void persistMenu(bool ok,uint32_t before,uint32_t coins,uint32_t now){
     if(!ok){toast(!work.today(localDay())?"Sync clock / web app":"Not available yet",now);return;}
@@ -441,11 +518,13 @@ void persistMenu(bool ok,uint32_t before,uint32_t coins,uint32_t now){
     else toast("Already done",now);
 }
 void executeMenu(Page page,unsigned i,uint32_t now,bool confirmed=false){
-    if(page==Page::Habits||page==Page::Tasks)i=listSlot(page,i);
+    if(page==Page::Habits||page==Page::Tasks){i=listSlot(page,i);if(i==WORK_SLOTS){nav.push(Page::Network,now);return;}}
     const uint32_t before=work.revision,coins=pet.coins,day=localDay();bool ok=false;
-    if(page==Page::Root){nav.enter(ROOT_PAGES[i],now);return;}
+    if(page==Page::Root){nav.push(LAUNCH[i],now);return;}
+    unsigned groupSize=0;const Page* children=groupItems(page,groupSize);if(children&&i<groupSize){Page dest=children[i];nav.push(dest,now,dest==Page::Focus&&!work.focusDeadline&&!work.focusPaused?2:0);return;}
     if(page==Page::Care){static const Action a[]={Action::Feed,Action::Pet,Action::Play,Action::Rest};if(applyAction(a[i],now))nav.enter(Page::Home,now);else toast("Give bunny a moment",now);return;}
-    if(page==Page::Help||page==Page::Bag||page==Page::Stats||page==Page::Network){toast("Tap next / hold back",now);return;}
+    if(page==Page::Stats){nav.back(now);return;}
+    if(page==Page::Help||page==Page::Bag||page==Page::Network){toast("Tap next / hold back",now);return;}
     if(page==Page::Studio){if(work.focusDeadline){toast("Pause focus first",now);return;}life.preview(Clip(i),now);nav.enter(Page::Home,now);return;}
     if(!prefsOK){toast("Storage unavailable",now);return;}
     if(!confirmed&&((page==Page::Shop&&!(work.owned&(1<<i)))||(page==Page::Focus&&(work.focusDeadline||work.focusPaused)&&i==1)||(page==Page::World&&!adventure.active()))){confirmPage=page;confirmIndex=uint8_t(i);confirmRevision=work.revision;nav.confirm(now);return;}
@@ -465,12 +544,12 @@ void executeMenu(Page page,unsigned i,uint32_t now,bool confirmed=false){
 }
 void navigate(Gesture g,uint32_t now){
     nav.lastInput=now;toastText[0]=0;
-    if(nav.page==Page::Home){if(g==Gesture::Tap)applyAction(Action::Pet,now);else nav.enter(g==Gesture::Hold?Page::Focus:Page::Root,now);return;}
+    if(nav.page==Page::Home){if(g==Gesture::Tap)applyAction(Action::Pet,now);else if(g==Gesture::Hold)nav.push(Page::Focus,now,work.focusDeadline||work.focusPaused?0:2);else nav.push(Page::Root,now);return;}
     if(g==Gesture::Hold){nav.back(now);return;}
     unsigned count=menuCount(nav.page);if(nav.index>=count)nav.index=0;
     if(g==Gesture::Tap){nav.next(count,now);return;}
     if(g!=Gesture::Double)return;
-    if(nav.page==Page::Confirm){bool yes=nav.index==1;nav.back(now);if(yes){if(confirmRevision!=work.revision){toast("Changed - try again",now);return;}executeMenu(confirmPage,confirmIndex,now,true);}return;}
+    if(nav.page==Page::Confirm){if(shownPage!=nav.page||shownIndex!=nav.index){return;}bool yes=nav.index==1;nav.back(now);if(yes){if(confirmRevision!=work.revision){toast("Changed - try again",now);return;}executeMenu(confirmPage,confirmIndex,now,true);}return;}
     if(shownPage!=nav.page||shownIndex!=nav.index||shownRevision!=work.revision){toast("Updated - select again",now);return;}
     executeMenu(nav.page,nav.index,now);
 }
