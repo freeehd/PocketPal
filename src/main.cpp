@@ -19,6 +19,7 @@
 #include "Productivity.h"
 #include "Adventure.h"
 #include "Navigation.h"
+#include "ChecklistUI.h"
 #include "Life.h"
 #include "SpriteBlitter.h"
 #include <time.h>
@@ -386,13 +387,14 @@ const Page* groupItems(Page p,unsigned& n){
 const char* ROOT_HINTS[]={"Feed, pet, play, rest","Read together","Daily progress","Finish a task","Claim your rewards","Explore the world","Your discoveries","Decorate the burrow","How is your bunny?","Screen and presence","Open the web app","Preview the rabbit","One button, 3 gestures"};
 const char* CLIP_NAMES[]={"Breathing","Blink","Ear twitch","Sniffing","Curious","Happy","Hop","Settling down","Sleeping","Waking","Eating","Grooming","Reading","Gardening","Stretching","Yawning","Waving","Playful binky","Loafing","Looking around","Surprised","Shy","Tiny sneeze","Ear shake","Digging","Dancing","Listening","Tail wiggle","Peekaboo","Cozy flop","Double blink","Left ear perk","Right ear perk","Dreaming","Drowsy","Nuzzling","Tiny hop","Happy sway","Watching the window","Looking back","Snack break","Paw washing","Alert loaf","Turning a page","Watering pause","Cuddle rest","Sleepy loaf","Sleepy sigh","Tucking paws","Slow rise"};
 static_assert(sizeof(CLIP_NAMES)/sizeof(CLIP_NAMES[0])==uint8_t(Clip::Count),"clip names");
-unsigned listCount(Page page){unsigned n=0;for(unsigned i=0;i<WORK_SLOTS;i++)if(page==Page::Habits?work.habits[i].title[0]:work.tasks[i].title[0])++n;return n+1;}
-unsigned listSlot(Page page,unsigned ordinal){for(unsigned i=0;i<WORK_SLOTS;i++)if(page==Page::Habits?work.habits[i].title[0]:work.tasks[i].title[0]){if(!ordinal)return i;--ordinal;}return WORK_SLOTS;}
+unsigned listCount(Page page){return checklistCount(work,page==Page::Habits);}
+unsigned listSlot(Page page,unsigned ordinal){return checklistSlot(work,page==Page::Habits,ordinal);}
 const char* SHOP_NAMES[]={"Cozy lamp","Bookshelf","Flower pot"};
 const unsigned FOCUS_PRESETS[]={5,15,25,45,60};
 char toastText[26]={};uint32_t toastAt=0,confirmRevision=0;
 Page confirmPage=Page::Home;uint8_t confirmIndex=0;
 uint32_t shownRevision=0;Page shownPage=Page::Home;uint8_t shownIndex=0;
+struct WorkFeedback {Page page=Page::Home;unsigned slot=WORK_SLOTS;uint32_t at=0,from=0,to=0,coins=0,xp=0;bool completed=false;} workFeedback;
 void toast(const char* text,uint32_t now){snprintf(toastText,sizeof(toastText),"%s",text);toastAt=now;}
 unsigned menuCount(Page page){
     unsigned n=0;if(groupItems(page,n))return n;
@@ -402,15 +404,12 @@ unsigned menuCount(Page page){
 const char* pageName(Page page){for(unsigned i=0;i<4;i++)if(LAUNCH[i]==page)return LAUNCH_NAMES[i];for(unsigned i=0;i<sizeof(ROOT_PAGES)/sizeof(ROOT_PAGES[0]);i++)if(ROOT_PAGES[i]==page)return ROOT_NAMES[i];return page==Page::Root?"PocketPal":page==Page::Confirm?"Are you sure?":"PocketPal";}
 MenuCard card(Page page,unsigned i){
     MenuCard c{};c.icon=0;
-    if(page==Page::Habits||page==Page::Tasks)i=listSlot(page,i);
     unsigned n=0;const Page* group=groupItems(page,n);
     if(group&&i<n){for(unsigned k=0;k<sizeof(ROOT_PAGES)/sizeof(ROOT_PAGES[0]);k++)if(ROOT_PAGES[k]==group[i]){snprintf(c.title,sizeof(c.title),"%s",ROOT_NAMES[k]);snprintf(c.detail,sizeof(c.detail),"%s",ROOT_HINTS[k]);c.icon=uint8_t(k);return c;}}
     switch(page){
     case Page::Root:snprintf(c.title,sizeof(c.title),"%s",LAUNCH_NAMES[i]);c.icon=uint8_t(i);break;
     case Page::Care:{const char* titles[]={"Feed","Pet","Play","Rest"};const char* hints[]={"A little snack","A little love","Let's have fun","Time to relax"};snprintf(c.title,sizeof(c.title),"%s",titles[i]);snprintf(c.detail,sizeof(c.detail),"%s",hints[i]);c.icon=0;break;}
     case Page::Focus:c.icon=1;if(work.focusDeadline||work.focusPaused){snprintf(c.title,sizeof(c.title),"%s",i?"Cancel session":work.focusDeadline?"Pause session":"Resume session");uint32_t now=utcNow(),r=work.focusPaused?work.focusPaused:now&&work.focusDeadline>now?work.focusDeadline-now:0;snprintf(c.detail,sizeof(c.detail),"%lu:%02lu remaining",(unsigned long)(r/60),(unsigned long)(r%60));}else{snprintf(c.title,sizeof(c.title),"%u minute focus",FOCUS_PRESETS[i]);snprintf(c.detail,sizeof(c.detail),"Read with your rabbit");}break;
-    case Page::Habits:c.icon=2;if(i==WORK_SLOTS){snprintf(c.title,sizeof(c.title),"Manage on phone");snprintf(c.detail,sizeof(c.detail),"Add or edit habits");}else{const Habit& h=work.habits[i];snprintf(c.title,sizeof(c.title),"%s",h.title[0]?h.title:"Empty habit slot");if(h.title[0]){if(!scheduled(h,work.day))snprintf(c.detail,sizeof(c.detail),"Not due today");else snprintf(c.detail,sizeof(c.detail),"%lu/%lu %s",(unsigned long)h.progress,(unsigned long)h.target,h.progress==h.target?"done":"2x +1");}else snprintf(c.detail,sizeof(c.detail),"Add via web app");}break;
-    case Page::Tasks:c.icon=3;if(i==WORK_SLOTS){snprintf(c.title,sizeof(c.title),"Manage on phone");snprintf(c.detail,sizeof(c.detail),"Add or remove tasks");}else{const Task& t=work.tasks[i];snprintf(c.title,sizeof(c.title),"%s",t.title[0]?t.title:"Empty task slot");snprintf(c.detail,sizeof(c.detail),"%s",!t.title[0]?"Add via web app":t.done?"Completed":"2x to finish");}break;
     case Page::Quests:c.icon=4;snprintf(c.title,sizeof(c.title),"%s",i?"Weekly quest":"Daily quest");if(i)snprintf(c.detail,sizeof(c.detail),"%u/5 %s",unsigned(work.weeklyDays),work.weeklyClaimed?"claimed":"+100 coins");else snprintf(c.detail,sizeof(c.detail),"%u/%u %s",work.done(),work.due(),work.questClaimed?"claimed":"+40 coins");break;
     case Page::World:c.icon=5;if(adventure.active()){snprintf(c.title,sizeof(c.title),"%s",locationName(adventure.destination));if(adventure.ready(utcNow()))snprintf(c.detail,sizeof(c.detail),"2x collect loot!");else snprintf(c.detail,sizeof(c.detail),"Exploring... %lu min",(unsigned long)(utcNow()?(adventure.deadline-utcNow()+59)/60:0));}else{snprintf(c.title,sizeof(c.title),"%s",locationName(i));snprintf(c.detail,sizeof(c.detail),"%lu min / +%lu coins",(unsigned long)tripMinutes(i),(unsigned long)tripCoins(i));}break;
     case Page::Bag:c.icon=6;snprintf(c.title,sizeof(c.title),"%s",itemName(i));snprintf(c.detail,sizeof(c.detail),"%u collected",unsigned(adventure.items[i]));break;
@@ -430,7 +429,7 @@ void smallIcon(unsigned k,int x,int y){
     switch(k){
     case 0:display.drawBox(x+1,y+2,3,3);display.drawBox(x+6,y+2,3,3);display.drawBox(x+1,y+5,8,2);display.drawHLine(x+2,y+7,6);display.drawHLine(x+3,y+8,4);display.drawHLine(x+4,y+9,2);break;
     case 1:display.drawCircle(x+5,y+5,4);display.drawVLine(x+5,y+2,4);display.drawHLine(x+5,y+5,3);break;
-    case 2:case 3:display.drawFrame(x+1,y+1,9,9);display.drawLine(x+3,y+5,x+5,y+7);display.drawLine(x+5,y+7,x+8,y+3);break;
+    case 2:case 3:display.drawFrame(x+1,y+1,9,9);for(int j=3;j<=7;j+=2){display.drawPixel(x+3,y+j);display.drawHLine(x+5,y+j,3);}break;
     case 4:display.drawFrame(x+2,y+1,7,5);display.drawVLine(x+5,y+6,3);display.drawHLine(x+2,y+9,7);break;
     case 5:display.drawTriangle(x,y+9,x+5,y+1,x+10,y+9);display.drawPixel(x+9,y+1);break;
     case 6:display.drawRFrame(x+1,y+3,9,7,1);display.drawFrame(x+4,y+1,3,3);display.drawHLine(x+2,y+6,7);break;
@@ -439,6 +438,9 @@ void smallIcon(unsigned k,int x,int y){
     case 9:for(int i=0;i<3;i++){display.drawHLine(x,y+2+i*3,11);display.drawBox(x+2+i*2,y+1+i*3,2,3);}break;
     case 10:display.drawLine(x,y+3,x+5,y);display.drawLine(x+5,y,x+10,y+3);display.drawLine(x+2,y+6,x+5,y+4);display.drawLine(x+5,y+4,x+8,y+6);display.drawPixel(x+5,y+9);break;
     case 11:display.drawFrame(x,y+1,11,9);display.drawTriangle(x+4,y+3,x+4,y+8,x+8,y+5);break;
+    case 13:display.drawTriangle(x+1,y+9,x+3,y+3,x+8,y+6);display.drawLine(x+5,y+3,x+7,y);display.drawLine(x+6,y+4,x+10,y+2);break;
+    case 14:display.drawRFrame(x,y+3,11,7,2);display.drawHLine(x+2,y+6,4);display.drawVLine(x+4,y+4,5);display.drawPixel(x+8,y+5);display.drawPixel(x+9,y+7);break;
+    case 15:display.drawLine(x+5,y+1,x+2,y+3);display.drawLine(x+2,y+3,x+1,y+6);display.drawLine(x+1,y+6,x+4,y+9);display.drawLine(x+4,y+9,x+8,y+8);display.drawLine(x+8,y+8,x+5,y+6);display.drawLine(x+5,y+6,x+5,y+1);break;
     default:display.drawCircle(x+5,y+5,4);display.drawStr(x+3,y+8,"?");break;
     }
 }
@@ -456,14 +458,78 @@ void selectedBox(int x,int y,int w,int h,bool on){if(on){display.drawBox(x,y,w,h
 void tile(int x,int y,int w,int h,const char* name,const char* sub,unsigned icon,bool on){
     selectedBox(x,y,w,h,on);
     smallIcon(icon,x+3,y+3);
+    if(on){unsigned width=uiEase(millis()-nav.changedAt,150,10);display.drawHLine(x+w-13,y+h-3,width);}
     display.setFont(u8g2_font_5x7_tr);fitText(x+17,y+8,w-19,name);fitText(x+17,y+17,w-19,sub);
     display.setDrawColor(1);
 }
+void checkIcon(int x,int y,CheckState state,unsigned stage=6){
+    if(state==CheckState::OffDay){display.drawHLine(x+2,y+4,5);return;}
+    display.drawFrame(x,y,9,9);
+    if(state!=CheckState::Done)return;
+    const int px[]={2,3,4,5,6,7},py[]={4,5,6,5,4,3};
+    for(unsigned i=0;i<stage&&i<6;i++)display.drawPixel(x+px[i],y+py[i]);
+}
+void thumbnail(Clip c,uint32_t now,int x,int y){
+    const AnimClip& a=clipData(c);const char* art=SPRITES[sampleClip(c,now%a.total).frame];
+    for(int yy=0;yy<20;yy++)for(int xx=0;xx<20;xx++){
+        unsigned ink=0;for(int dy=0;dy<2;dy++)for(int dx=0;dx<2;dx++)if(spriteLit(art,xx*2+dx,yy*2+dy))++ink;
+        if(ink>=2)display.drawPixel(x+xx,y+yy);
+    }
+}
+void drawChecklist(uint32_t now,unsigned count){
+    const bool habits=nav.page==Page::Habits;
+    if(!count){
+        thumbnail(Clip::Idle,now,10,20);
+        display.drawStr(38,26,habits?"No habits yet":"No tasks yet");
+        display.drawStr(38,37,"All clear here");
+        display.drawStr(38,47,"Take it easy.");
+        return;
+    }
+    unsigned first=windowStart(nav.index,count),selected=listSlot(nav.page,nav.index);
+    bool clock=work.today(localDay());
+    unsigned total=0,done=0;
+    for(unsigned i=0;i<count;i++){unsigned slot=listSlot(nav.page,i);CheckState s=checklistState(work,habits,slot);if(s!=CheckState::OffDay)++total;if(s==CheckState::Done)++done;}
+    // Top right displays completion, not navigation position.
+    char n[24];snprintf(n,sizeof(n),"%u/%u done",done,total);
+    display.setDrawColor(0);display.drawBox(70,0,58,9);display.setDrawColor(1);rightText(126,7,n);
+    for(unsigned i=first;i<count&&i<first+3;i++){
+        unsigned slot=listSlot(nav.page,i);bool on=i==nav.index;int y=11+int(i-first)*11;
+        const CheckState state=checklistState(work,habits,slot);
+        const bool feedback=workFeedback.page==nav.page&&workFeedback.slot==slot&&now-workFeedback.at<480;
+        selectedBox(0,y,125,10,on);
+        unsigned stage=state==CheckState::Done&&feedback&&workFeedback.completed?uiEase(now-workFeedback.at,220,6):6;
+        checkIcon(3,y,state,stage);
+        const char* title=habits?work.habits[slot].title:work.tasks[slot].title;
+        if(habits&&state!=CheckState::OffDay&&work.habits[slot].kind!=0){
+            const Habit& h=work.habits[slot];snprintf(n,sizeof(n),"%lu/%lu",(unsigned long)h.progress,(unsigned long)h.target);
+            int nx=123-display.getStrWidth(n);
+            fitText(16,y+8,nx-18,title);rightText(123,y+8,n);
+        }else{
+            fitText(16,y+8,106,title);
+        }
+        display.setDrawColor(1);
+    }
+    if(count>3){display.drawVLine(127,11,32);unsigned y=11+unsigned(28u*nav.index/(count-1));display.drawBox(126,y,2,3);}
+    const CheckState state=checklistState(work,habits,selected);
+    display.drawHLine(0,44,128);
+    if(!clock){display.drawStr(2,52,"Waiting for clock");return;}
+    if(habits){
+        const Habit& h=work.habits[selected];
+        if(state==CheckState::OffDay){display.drawStr(2,52,"Rest day");return;}
+        uint32_t progress=h.progress;
+        if(workFeedback.page==nav.page&&workFeedback.slot==selected&&workFeedback.to==h.progress&&now-workFeedback.at<320)
+            progress=uiTween(workFeedback.from,workFeedback.to,now-workFeedback.at,320);
+        meter(2,47,51,progress,h.target);
+        if(state==CheckState::Done)rightText(125,52,"Complete!");
+        else rightText(125,52,h.kind==2?"2x +1 min":h.kind==1?"2x +1":"2x finish");
+    }else display.drawStr(2,52,state==CheckState::Done?"Completed":"2x to finish task");
+}
+
 void drawNavigation(uint32_t now){
     unsigned count=menuCount(nav.page);if(nav.index>=count)nav.index=0;
     shownRevision=work.revision;shownPage=nav.page;shownIndex=nav.index;
     display.setFont(u8g2_font_5x7_tr);display.drawStr(2,7,pageName(nav.page));
-    char n[32];snprintf(n,sizeof(n),"%u/%u",unsigned(nav.index)+1,count);rightText(126,7,n);
+    char n[32];snprintf(n,sizeof(n),"%u/%u",count?unsigned(nav.index)+1:0,count);rightText(126,7,n);
     display.drawHLine(0,9,128);
     if(nav.page==Page::Root){
         snprintf(n,sizeof(n),"%u/%u",work.done(),work.due());
@@ -471,8 +537,10 @@ void drawNavigation(uint32_t now){
         tile(65,11,63,21,"Today",n,2,nav.index==1);
         tile(0,33,63,21,"World",adventure.ready(utcNow())?"Loot!":adventure.active()?"Away":"Explore",5,nav.index==2);
         tile(65,33,63,21,"Device","Setup",9,nav.index==3);
+    }else if(nav.page==Page::Habits||nav.page==Page::Tasks){
+        drawChecklist(now,count);
     }else if(nav.page==Page::Care){
-        const char* names[]={"Feed","Pet","Play","Rest"};const char* subs[]={"Snack","Love","Fun","Nap"};unsigned icons[]={6,0,11,1};
+        const char* names[]={"Feed","Pet","Play","Rest"};const char* subs[]={"Snack","Love","Fun","Nap"};unsigned icons[]={13,0,14,15};
         for(unsigned i=0;i<4;i++)tile((i%2)*65,11+(i/2)*22,63,21,names[i],subs[i],icons[i],nav.index==i);
     }else if(nav.page==Page::Stats){
         const char* names[]={"Happy","Energy","Food","Bond"};unsigned v[]={pet.happiness,pet.energy,pet.fullness,pet.bond};
@@ -507,19 +575,20 @@ void drawNavigation(uint32_t now){
     }
     display.setFont(u8g2_font_5x7_tr);display.setDrawColor(1);
     if(toastText[0]&&now-toastAt<1800){display.drawBox(0,55,128,9);display.setDrawColor(0);centerLine(62,toastText);display.setDrawColor(1);}
-    else {display.drawHLine(0,55,128);if(nav.page==Page::Stats)centerLine(63,"2 OK / Hold Back");else{display.drawStr(2,63,"1 Next");rightText(65,63,"2 OK");rightText(126,63,"Hold Back");}}
+    else {display.drawHLine(0,55,128);if(!count)centerLine(63,"Hold Back");else if(nav.page==Page::Stats)centerLine(63,"2 OK / Hold Back");else{display.drawStr(2,63,"1 Next");rightText(65,63,"2 OK");rightText(126,63,"Hold Back");}}
     if(fsr.pressing()){unsigned w=unsigned(fsr.holdElapsed(now)*128/GestureInput::HoldTime);display.drawHLine(0,54,w>128?128:w);}
-    else if(fsr.waiting())display.drawHLine(0,54,14);
-    else if(now-nav.changedAt<160){unsigned w=(now-nav.changedAt)*32/160;display.drawHLine(0,10,w);}
+    else if(fsr.waiting()){display.drawBox(0,53,2,2);display.drawBox(4,53,2,2);}
+    else if(now-nav.changedAt<160){unsigned w=uiEase(now-nav.changedAt,160,32);display.drawHLine(0,10,w);}
 }
 void persistMenu(bool ok,uint32_t before,uint32_t coins,uint32_t now){
     if(!ok){toast(!work.today(localDay())?"Sync clock / web app":"Not available yet",now);return;}
-    if(work.revision!=before){dirty=true;bool saved=savePet("button");life.setFocus(work.focusDeadline!=0,millis());if(pet.coins>coins)life.greet(millis());toast(saved?"Saved!":"Save pending",now);}
+    if(work.revision!=before){dirty=true;bool saved=savePet("button");life.setFocus(work.focusDeadline!=0,millis());if(pet.coins>coins)life.greet(millis());toast(saved?"Saved!":"Save pending",millis());}
     else toast("Already done",now);
 }
 void executeMenu(Page page,unsigned i,uint32_t now,bool confirmed=false){
-    if(page==Page::Habits||page==Page::Tasks){i=listSlot(page,i);if(i==WORK_SLOTS){nav.push(Page::Network,now);return;}}
-    const uint32_t before=work.revision,coins=pet.coins,day=localDay();bool ok=false;
+    if(page==Page::Habits||page==Page::Tasks){i=listSlot(page,i);if(i==WORK_SLOTS)return;}
+    const uint32_t before=work.revision,coins=pet.coins,xp=pet.xp,day=localDay();bool ok=false;
+    uint32_t oldProgress=page==Page::Habits?work.habits[i].progress:0;
     if(page==Page::Root){nav.push(LAUNCH[i],now);return;}
     unsigned groupSize=0;const Page* children=groupItems(page,groupSize);if(children&&i<groupSize){Page dest=children[i];nav.push(dest,now,dest==Page::Focus&&!work.focusDeadline&&!work.focusPaused?2:0);return;}
     if(page==Page::Care){static const Action a[]={Action::Feed,Action::Pet,Action::Play,Action::Rest};if(applyAction(a[i],now))nav.enter(Page::Home,now);else toast("Give bunny a moment",now);return;}
@@ -530,7 +599,7 @@ void executeMenu(Page page,unsigned i,uint32_t now,bool confirmed=false){
     if(!confirmed&&((page==Page::Shop&&!(work.owned&(1<<i)))||(page==Page::Focus&&(work.focusDeadline||work.focusPaused)&&i==1)||(page==Page::World&&!adventure.active()))){confirmPage=page;confirmIndex=uint8_t(i);confirmRevision=work.revision;nav.confirm(now);return;}
     switch(page){
     case Page::Focus:if(work.focusDeadline||work.focusPaused){if(i==1)ok=work.cancelFocus();else ok=work.focusDeadline?work.pauseFocus(utcNow()):work.resumeFocus(utcNow(),day);}else if(i<5&&!confirmed)ok=work.startFocus(utcNow(),day,FOCUS_PRESETS[i]);break;
-    case Page::Habits:if(i<WORK_SLOTS){const Habit& h=work.habits[i];if(h.title[0]&&h.progress<h.target)ok=work.progressHabit(i,h.progress+1,day,pet);}break;
+    case Page::Habits:if(i<WORK_SLOTS){const Habit& h=work.habits[i];if(h.title[0]&&h.progress<h.target)ok=work.progressHabit(i,h.progress+1,day,pet);else if(checklistState(work,true,i)==CheckState::Done){toast("Already complete",now);return;}}break;
     case Page::Tasks:if(i<WORK_SLOTS)ok=work.finishTask(i,day,pet);break;
     case Page::Quests:ok=i?work.claimWeekly(day,pet):work.claim(day,pet);break;
     case Page::World:if(adventure.active()){ok=work.today(day)&&adventure.collect(utcNow(),pet);}else if(confirmed)ok=work.today(day)&&adventure.start(i,utcNow(),esp_random());if(ok)work.changed();break;
@@ -539,6 +608,14 @@ void executeMenu(Page page,unsigned i,uint32_t now,bool confirmed=false){
     default:break;
     }
     persistMenu(ok,before,coins,now);
+    if(ok&&before!=work.revision&&(page==Page::Habits||page==Page::Tasks)){
+        workFeedback.page=page;workFeedback.slot=i;workFeedback.at=millis();
+        workFeedback.from=oldProgress;workFeedback.to=page==Page::Habits?work.habits[i].progress:1;
+        workFeedback.completed=checklistState(work,page==Page::Habits,i)==CheckState::Done;
+        workFeedback.coins=pet.coins-coins;workFeedback.xp=pet.xp-xp;
+        if(!dirty&&!saveFault&&workFeedback.completed){char reward[26];if(workFeedback.coins||workFeedback.xp)snprintf(reward,sizeof(reward),"+%lu coins +%lu XP",(unsigned long)workFeedback.coins,(unsigned long)workFeedback.xp);else snprintf(reward,sizeof(reward),"Nicely done!");toast(reward,millis());}
+        else if(!dirty&&!saveFault)toast("Progress saved",millis());
+    }
     if(ok&&page==Page::Focus&&work.focusDeadline)nav.enter(Page::Home,now);
     else if(ok&&page==Page::World&&adventure.active())nav.enter(Page::Home,now);
 }
@@ -547,6 +624,7 @@ void navigate(Gesture g,uint32_t now){
     if(nav.page==Page::Home){if(g==Gesture::Tap)applyAction(Action::Pet,now);else if(g==Gesture::Hold)nav.push(Page::Focus,now,work.focusDeadline||work.focusPaused?0:2);else nav.push(Page::Root,now);return;}
     if(g==Gesture::Hold){nav.back(now);return;}
     unsigned count=menuCount(nav.page);if(nav.index>=count)nav.index=0;
+    if(!count)return;
     if(g==Gesture::Tap){nav.next(count,now);return;}
     if(g!=Gesture::Double)return;
     if(nav.page==Page::Confirm){if(shownPage!=nav.page||shownIndex!=nav.index){return;}bool yes=nav.index==1;nav.back(now);if(yes){if(confirmRevision!=work.revision){toast("Changed - try again",now);return;}executeMenu(confirmPage,confirmIndex,now,true);}return;}
