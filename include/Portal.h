@@ -25,21 +25,77 @@ const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches,statNames={
 let state=null,busy=false,reading=false,epoch=0,online=false,poseAt=0,manifest=null,lastImage=null,manifestPending=null;const clipCache=new Map(),clipLoading=new Set();
 for(const [key,name] of Object.entries(statNames)){const el=document.createElement('div');el.className='stat';el.innerHTML='<span></span><span></span><div class="track" role="presentation"><div class="fill"></div></div>';el.children[0].textContent=name;$('stats').append(el);bars[key]=el}
 function rect(x,y,w,h,c){ctx.fillStyle=c;ctx.fillRect(x,y,w,h)}
-function drawRoom(night){
-    if(workState&&workState.tripDeadline&&(!workState.utc||workState.tripDeadline>workState.utc+Math.floor((performance.now()-workAt)/1000))&&!workState.focusDeadline){const d=workState.destination;rect(0,0,128,64,d===2?'#777a9d':'#c4d5b5');rect(0,49,128,15,d===2?'#637c91':'#a3b27f');for(let x=5;x<128;x+=19){if(d===0){rect(x,40,1,9,'#637951');rect(x-2,37,5,4,'#fff0c2')}else if(d===1){rect(x,30,3,19,'#795f55');rect(x-6,15,15,20,'#67855b')}else rect(x,42+(x%5),12,1,'#c1d3d5')}return;}
-    rect(0,0,128,64,night?'#8e8495':'#ecdcc6');rect(0,49,128,15,night?'#9b827d':'#cda78c');
-    for(let x=0;x<128;x+=20)rect(x,51,1,13,'#b58f79');
-    rect(6,5,28,26,'#705348');rect(8,7,24,22,night?'#524e6b':'#c3d5bf');rect(19,7,1,22,'#705348');rect(8,18,24,1,'#705348');
-    if(night){rect(25,10,3,5,'#fff0bb');rect(24,12,4,3,'#fff0bb');rect(27,10,2,3,'#524e6b');rect(12,12,1,1,'#fff0bb')}else{rect(25,10,4,4,'#f6d28c');rect(9,24,23,5,'#93a77b');rect(11,22,8,3,'#93a77b')}
-    rect(7,42,13,8,'#925e51');rect(9,42,9,6,'#c9856e');rect(13,30,2,12,'#637951');rect(9,32,5,3,'#91a66b');rect(15,28,6,4,'#91a66b');
-    rect(99,42,27,8,'#805f57');rect(101,43,23,5,'#bd9290');rect(100,39,10,5,'#fff1d9');rect(111,43,2,5,'#e7b4ae');
+function burrowHeart(x,y,c){
+    rect(x,y,2,2,c);rect(x+4,y,2,2,c);rect(x-1,y+2,8,2,c);rect(x,y+4,6,2,c);rect(x+1,y+6,4,1,c);
+}
+function burrowSparkle(x,y,c){
+    rect(x+2,y,1,1,c);rect(x,y+2,1,1,c);rect(x+1,y+1,3,3,c);rect(x+2,y+4,1,1,c);rect(x+4,y+2,1,1,c);
+}
+function drawRoom(night,nowMs){
+    const step=Math.floor((nowMs||0)/420),sway=[0,1,0,-1][step%4],twinkle=step%3!==0;
+    if(workState&&workState.tripDeadline&&(!workState.utc||workState.tripDeadline+0>workState.utc+Math.floor((performance.now()-workAt)/1000))&&!workState.focusDeadline){
+        const d=workState.destination;rect(0,0,128,64,d===2?'#777a9d':'#c4d5b5');rect(0,49,128,15,d===2?'#637c91':'#a3b27f');
+        for(let x=5;x<128;x+=19){if(d===0){rect(x,40,1,9,'#637951');rect(x-2,37,5,4,'#fff0c2')}else if(d===1){rect(x,30,3,19,'#795f55');rect(x-6,15,15,20,'#67855b')}else rect(x,42+(x%5),12,1,'#c1d3d5')}
+        return;
+    }
+
+    const wall=night?'#746b80':'#efddc8',floor=night?'#88747d':'#cba386',trim=night?'#4b4055':'#755247';
+    const glass=night?'#505873':'#c5dfd2',leaf=night?'#6f8878':'#809a68',pink=night?'#b68192':'#d99091';
+    rect(0,0,128,64,wall);
+    // Tiny wallpaper flecks frame the rabbit instead of competing with it.
+    for(let x=40;x<94;x+=13){rect(x,11,1,1,night?'#c2b4c5':'#d7bfa7');rect(x+1,12,1,1,night?'#c2b4c5':'#d7bfa7')}
+    rect(0,48,128,2,trim);rect(0,50,128,14,floor);
+    for(let x=12;x<128;x+=25)rect(x,53,1,11,night?'#705c68':'#b68c75');
+
+    // Woven rug, with a stitched edge and a tiny heart.
+    rect(28,48,72,6,trim);rect(30,49,68,4,pink);
+    rect(33,49,7,1,'#f7e5d1');rect(87,49,7,1,'#f7e5d1');
+    burrowHeart(61,47,'#fff2df');
+
+    // Window with curtains and a changing day/night view.
+    rect(3,11,33,28,trim);rect(6,14,27,22,'#f4e8d7');rect(8,16,23,18,glass);
+    if(night){
+        rect(23,17,6,6,'#fff0b6');rect(26,16,5,5,glass);
+        rect(11,19,1,1,'#fff0b6');rect(15,23,1,1,'#fff0b6');rect(29,29,1,1,'#fff0b6');
+        if(twinkle)burrowSparkle(11,26,'#fff0b6');
+    }else{
+        rect(23,17,5,5,'#f5cf83');rect(24,15,3,1,'#f5cf83');rect(24,23,3,1,'#f5cf83');
+        rect(10,20,6,2,'#fff4df');rect(12,18,4,2,'#fff4df');
+        rect(9,29,22,4,leaf);rect(9,30,8,3,'#9bb483');rect(21,28,10,5,'#6f946f');
+    }
+    rect(18,16,2,18,trim);rect(8,24,23,2,trim);
+    rect(5,13,4,21,pink);rect(30,13,4,21,pink);
+    rect(5,14,5,4,'#e9aaa3');rect(29,14,5,4,'#e9aaa3');
+    rect(6,32,3,2,trim);rect(30,32,3,2,trim);
+
+    // Framed keepsake on the right wall.
+    rect(103,11,22,18,trim);rect(105,13,18,14,night?'#a69aad':'#f8ead6');
+    burrowHeart(111,17,pink);rect(109,25,11,1,leaf);
+
+    // A leafy windowsill plant gently sways.
+    rect(13,38,2,7,trim);
+    rect(10+sway,34,5,3,leaf);rect(15+sway,32,5,4,leaf);rect(8+sway,38,5,3,leaf);
+    rect(7,44,15,8,trim);rect(9,45,11,6,'#c47f83');rect(10,46,9,1,'#f0c6b6');
+    rect(18+sway,31,2,2,'#efb8a1');
+
+    // A soft little bed and a carrot toy at the edge of the rug.
+    rect(101,40,26,13,trim);rect(103,42,22,8,'#be8586');rect(104,42,8,4,'#fff0df');
+    rect(116,43,7,4,'#d79a96');rect(116,48,7,1,'#805e55');
+    const bob=step%4===0?1:0;
+    rect(91,45-bob,3,4,'#e99c72');rect(92,43-bob,1,3,leaf);rect(89,49,7,1,trim);
+
+    // Existing unlocks keep their original flags and placements.
     const decor=workState?workState.equipped:0,crafted=workState?workState.placed:0;
-    if(crafted&1){rect(36,11,9,2,'#708551');rect(34,13,2,8,'#708551');rect(45,13,2,8,'#708551');rect(36,21,9,2,'#708551');rect(35,12,3,3,'#e99194')}
-    if(crafted&2){rect(22,42,10,3,'#795f55');rect(23,45,2,6,'#795f55');rect(29,45,2,6,'#795f55')}
-    if(crafted&4){rect(88,8,10,1,'#795f55');for(let x=89;x<98;x+=4){rect(x,9,1,7,'#795f55');rect(x-1,16,3,3,'#f7e2c1')}}
-    if(decor&1){rect(108,29,2,13,'#795f55');rect(105,23,8,7,'#f7cf91');rect(103,29,12,2,'#9c7950')}
-    if(decor&2){rect(99,17,24,2,'#795f55');for(let x=101,i=0;x<121;x+=5,i++)rect(x,9,4,8,['#c9856e','#91a66b','#e7b4ae','#a88779'][i])}
-    if(decor&4){rect(7,29,4,4,'#e98fa2');rect(15,26,4,4,'#f6d28c')}
+    if(decor&1){rect(94,36,2,7,trim);rect(90,42,10,2,trim);rect(89,29,11,7,'#f3cf8a');rect(91,31,7,3,'#fff0c7')}
+    if(decor&2){rect(99,13,26,2,trim);rect(99,30,26,2,trim);rect(100,14,2,16,trim);rect(123,14,2,16,trim);
+        for(let x=102,i=0;x<121;x+=5,i++)rect(x,18,4,12,['#c9856e',leaf,'#e7b4ae','#a88779'][i%4])}
+    if(decor&4){rect(7+sway,36,4,3,'#e98fa2');rect(15+sway,34,4,3,'#f6d28c')}
+    if(crafted&1){rect(38,14,8,2,leaf);rect(36,16,2,5,leaf);rect(46,16,2,5,leaf);rect(38,21,8,2,leaf);burrowHeart(39,16,pink)}
+    if(crafted&2){rect(22,43,12,3,trim);rect(23,46,2,6,trim);rect(31,46,2,6,trim)}
+    if(crafted&4){rect(87,10,11,1,trim);const swing=step%2;rect(89+swing,11,1,8,trim);rect(94-swing,11,1,10,trim);rect(98+swing,11,1,7,trim);rect(88,19,3,2,'#f3ddbf')}
+
+    // Occasional firefly-like glints make the room feel awake without visual noise.
+    if(twinkle){burrowSparkle(40,33,night?'#fff0b6':'#d38e91');burrowSparkle(91,31,night?'#fff0b6':'#d38e91')}
 }
 async function loadManifest(){
     if(manifest)return;
@@ -56,7 +112,7 @@ async function loadClip(id){
 }
 function sampleClip(c,ms){let t=Math.min(Math.max(0,ms),c.total-1);for(let i=0;i<c.steps.length;i++){const k=c.steps[i];if(t<k[1]){const next=c.steps[i+1],travel=k[3]+(next?Math.trunc((next[3]-k[3])*t/k[1]):0),d=next?(next[2]-k[2])*t/k[1]:0,lift=k[2]+Math.sign(d)*Math.floor(Math.abs(d)+0.5);return {i,lift,travel}}t-=k[1]}const k=c.steps[c.steps.length-1];return {i:c.steps.length-1,lift:k[2],travel:k[3]}}
 function draw(){
-    drawRoom(state&&state.night);if(!state)return;
+    drawRoom(state&&state.night,reduced?0:performance.now());if(!state)return;
     const c=manifest&&manifest[state.clip],art=clipCache.get(state.clip);
     if(c&&art){
         const t=state.phaseMs+(!reduced&&online?performance.now()-poseAt:0),k=sampleClip(c,t);

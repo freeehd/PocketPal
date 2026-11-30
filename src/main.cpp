@@ -359,6 +359,102 @@ void drawHomeHeader(uint32_t utc){
     char name[17];snprintf(name,sizeof(name),"%s",pet.name);while(name[0]&&display.getStrWidth(name)>left-2)name[strlen(name)-1]=0;display.drawStr(0,7,name);
 }
 
+void drawBurrowHeart(int x,int y){
+    display.drawBox(x,y,2,2);
+    display.drawBox(x+4,y,2,2);
+    display.drawHLine(x-1,y+2,8);
+    display.drawHLine(x,y+4,6);
+    display.drawHLine(x+1,y+6,4);
+}
+void drawBurrowSparkle(int x,int y){
+    display.drawVLine(x,y-2,5);
+    display.drawHLine(x-2,y,5);
+    display.drawPixel(x-1,y-1);
+    display.drawPixel(x+1,y+1);
+}
+void drawBurrow(uint32_t now,bool night){
+    const uint8_t phase=uint8_t((now/420)%4);
+    const int sway=phase==1?1:phase==3?-1:0;
+    const bool twinkle=(now/320)%3!=0;
+
+    // Warm little wall, a tiny repeating wallpaper motif and a planked floor.
+    display.drawHLine(0,9,128);
+    for(int px=40;px<93;px+=13){display.drawPixel(px,12);display.drawPixel(px+1,13);}
+    display.drawHLine(0,50,128);
+    for(int px=24;px<128;px+=25)display.drawVLine(px,51,3);
+    display.drawHLine(0,54,128);
+    display.drawRFrame(28,48,72,6,2);
+    display.drawHLine(34,49,7);display.drawHLine(87,49,7);
+    drawBurrowHeart(61,47);
+
+    // Window: a changing little view of the world outside.
+    display.drawRFrame(3,11,33,28,3);
+    display.drawRFrame(6,14,27,22,2);
+    if(night){
+        display.drawDisc(25,19,3);
+        display.setDrawColor(0);display.drawDisc(27,17,3);display.setDrawColor(1);
+        display.drawPixel(11,19);display.drawPixel(14,22);display.drawPixel(29,29);
+        if(twinkle)drawBurrowSparkle(12,27);
+    }else{
+        display.drawCircle(25,19,3);
+        display.drawPixel(25,14);display.drawPixel(25,24);display.drawPixel(20,19);display.drawPixel(30,19);
+        display.drawLine(8,31,14,27);display.drawLine(14,27,20,31);
+        display.drawLine(20,31,25,28);display.drawLine(25,28,32,31);
+        display.drawHLine(8,32,24);
+        display.drawHLine(10,20,5);display.drawPixel(12,19);display.drawPixel(15,20);
+    }
+    display.drawVLine(19,15,20);display.drawHLine(7,25,25);
+    display.drawLine(4,12,9,19);display.drawLine(34,12,29,19);
+    display.drawVLine(6,19,12);display.drawVLine(32,19,12);
+
+    // A small framed keepsake and a plant that gently leans with the room.
+    display.drawRFrame(103,11,22,18,2);
+    drawBurrowHeart(111,17);
+    display.drawHLine(108,25,12);
+    display.drawLine(14,44,14+sway,36);
+    display.drawLine(14+sway,40,9+sway,35);
+    display.drawLine(14+sway,39,20+sway,34);
+    display.drawDisc(9+sway,35,2);display.drawDisc(20+sway,34,2);
+    display.drawPixel(15+sway,32);
+    display.drawRFrame(7,44,15,9,2);display.drawHLine(9,46,11);
+
+    // A soft bed and a little carrot toy beside the rug.
+    display.drawRFrame(101,40,26,13,3);
+    display.drawRFrame(103,42,22,7,2);
+    display.drawRFrame(104,42,8,4,2);
+    display.drawHLine(115,46,8);
+    display.drawLine(91,47,93,44);display.drawLine(93,44,95,47);
+    display.drawPixel(92,43);display.drawPixel(94,43);
+
+    // Keep the existing unlocks and crafted decorations in their original slots.
+    if(work.equipped&1){
+        display.drawVLine(95,35,8);display.drawHLine(91,43,10);
+        display.drawTriangle(90,35,101,35,95,26);display.drawHLine(93,35,5);
+    }
+    if(work.equipped&2){
+        display.drawHLine(99,13,26);display.drawHLine(99,31,26);
+        display.drawVLine(100,14,17);display.drawVLine(124,14,17);
+        for(int bx=102;bx<121;bx+=5)display.drawFrame(bx,18,4,12);
+    }
+    if(work.equipped&4){
+        display.drawCircle(16+sway,35,2);display.drawCircle(8+sway,38,2);
+        display.drawPixel(13+sway,32);
+    }
+    if(adventure.placed&1){
+        display.drawCircle(40,17,5);display.drawPixel(40,12);
+        drawBurrowHeart(37,15);
+    }
+    if(adventure.placed&2){
+        display.drawHLine(22,43,12);display.drawHLine(23,45,10);
+        display.drawVLine(24,46,6);display.drawVLine(31,46,6);
+    }
+    if(adventure.placed&4){
+        display.drawHLine(87,11,11);
+        display.drawVLine(89,12,7);display.drawVLine(94,12,9);display.drawVLine(98,12,6);
+        display.drawCircle(89+sway,20,1);
+    }
+    if(twinkle){drawBurrowSparkle(40,34);drawBurrowSparkle(91,31);}
+}
 void drawHabitat(uint32_t now){
     if(work.focusDeadline){drawFocusHome(now);return;}
     bool night=nightTime();
@@ -369,18 +465,7 @@ void drawHabitat(uint32_t now){
         else if(adventure.destination==1){for(int x=8;x<128;x+=28){display.drawTriangle(x-7,36,x,14,x+7,36);display.drawVLine(x,36,17);}}
         else{display.drawCircle(112,17,6);for(int y=36;y<53;y+=5)for(int x=2+(y%3)*5;x<126;x+=21)display.drawHLine(x,y,10);}
     }else{
-    display.drawFrame(5,12,25,21);display.drawVLine(17,12,21);display.drawHLine(5,22,25);
-    if(night){display.drawDisc(23,17,3);display.setDrawColor(0);display.drawDisc(25,16,3);display.setDrawColor(1);display.drawPixel(10,17);}
-    else{display.drawCircle(23,17,3);display.drawLine(9,28,14,24);display.drawLine(14,24,17,28);}
-    display.drawHLine(0,53,128);
-    display.drawFrame(9,45,9,8);display.drawVLine(13,35,10);display.drawLine(13,40,8,36);display.drawLine(13,39,18,34);
-    display.drawRFrame(101,43,25,10,2);display.drawRFrame(103,39,9,5,2);display.drawHLine(112,46,12);
-    if(work.equipped&1){display.drawHLine(103,33,13);display.drawVLine(109,34,8);display.drawLine(103,33,106,26);display.drawLine(116,33,113,26);display.drawHLine(106,26,8);}
-    if(work.equipped&2){display.drawHLine(99,21,24);for(int x=101;x<121;x+=5)display.drawFrame(x,13,4,8);}
-    if(work.equipped&4){display.drawCircle(8,35,2);display.drawCircle(15,33,2);display.drawPixel(8,35);display.drawPixel(15,33);}
-    if(adventure.placed&1){display.drawCircle(40,18,6);for(int x=35;x<=45;x+=5)display.drawDisc(x,18,1);}
-    if(adventure.placed&2){display.drawHLine(22,45,10);display.drawVLine(23,46,7);display.drawVLine(30,46,7);}
-    if(adventure.placed&4){display.drawHLine(88,12,10);for(int x=89;x<98;x+=4){display.drawVLine(x,13,7);display.drawCircle(x,21,1);}}
+        drawBurrow(now,night);
     }
     int x=life.position(now);
     MotionSample sample=life.sample(now);
