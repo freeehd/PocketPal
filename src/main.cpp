@@ -22,6 +22,11 @@
 #include "ChecklistUI.h"
 #include "InteractionEvents.h"
 #include "ServoDriver.h"
+#include "Weather.h"
+#include <esp_http_client.h>
+#include <esp_crt_bundle.h>
+#include <cJSON.h>
+#include <math.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <freertos/queue.h>
@@ -64,7 +69,7 @@ Productivity work;
 Adventure adventure;
 Navigation nav;
 Life life;
-char reminderText[TITLE_SIZE]={};uint32_t reminderAt=0;
+char reminderText[TITLE_SIZE]={};uint32_t reminderAt=0;int reminderId=-1;
 uint32_t utcNow(){time_t t=time(nullptr);return t>=1700000000&&int64_t(t)<=UINT32_MAX?uint32_t(t):0;}
 uint32_t localDay(){uint32_t t=utcNow();return t&&pet.zoneSet?uint32_t((int64_t(t)+int64_t(pet.utcOffset)*60)/86400):0;}
 const char* presence="Unknown";
@@ -104,8 +109,8 @@ void hapticTask(void*){
     for(;;){
         if(xQueueReceive(hapticConfig,&config,0)==pdTRUE){engine.configure(config,driver);}
         const uint32_t now=millis();engine.tick(now,driver);
-        HapticRequest r;while(xQueueReceive(hapticEvents,&r,0)==pdTRUE)if(uint32_t(now-r.at)<250)engine.request(r.effect,now,driver);
-        engine.idle(now,driver);vTaskDelay(pdMS_TO_TICKS(5)>0?pdMS_TO_TICKS(5):1);
+        HapticRequest r;while(xQueueReceive(hapticEvents,&r,0)==pdTRUE){uint32_t stamp=millis();if(uint32_t(stamp-r.at)<250)engine.request(r.effect,stamp,driver);}
+        engine.idle(millis(),driver);vTaskDelay(pdMS_TO_TICKS(5)>0?pdMS_TO_TICKS(5):1);
     }
 }
 void hapticApply(){
@@ -120,11 +125,11 @@ void hapticBegin(){
 void loadHapticSettings(){
     uint8_t b[16]={};if(!prefsOK||prefs.getBytesLength("haptic-v1")!=sizeof(b)||prefs.getBytes("haptic-v1",b,sizeof(b))!=sizeof(b)||read32(b+12)!=saveCRC(b,12))return;
     HapticSettings s;s.enabled=b[0]&1;s.web=b[0]&2;s.ambient=b[0]&4;s.quiet=b[0]&8;s.instant=b[0]&16;s.intensity=b[1];s.profile=b[2];s.kick=b[3];s.center=get16(b+4);s.amplitude=get16(b+6);
-    if(s.valid())hapticSettings=s;
+    if(s.valid()){if(!b[8]&&s.intensity==70&&s.profile==1&&s.amplitude==350&&s.kick==20&&s.center==1500){s.intensity=100;s.profile=2;}hapticSettings=s;}
 }
 bool saveHapticSettings(const HapticSettings& s){
     if(!prefsOK||!s.valid())return false;
-    uint8_t b[16]={},check[16];b[0]=(s.enabled?1:0)|(s.web?2:0)|(s.ambient?4:0)|(s.quiet?8:0)|(s.instant?16:0);b[1]=s.intensity;b[2]=s.profile;b[3]=s.kick;put16(b+4,s.center);put16(b+6,s.amplitude);write32(b+12,saveCRC(b,12));
+    uint8_t b[16]={},check[16];b[0]=(s.enabled?1:0)|(s.web?2:0)|(s.ambient?4:0)|(s.quiet?8:0)|(s.instant?16:0);b[1]=s.intensity;b[2]=s.profile;b[3]=s.kick;put16(b+4,s.center);put16(b+6,s.amplitude);b[8]=1;write32(b+12,saveCRC(b,12));
     return prefs.putBytes("haptic-v1",b,sizeof(b))==sizeof(b)&&prefs.getBytes("haptic-v1",check,sizeof(check))==sizeof(check)&&memcmp(b,check,sizeof(b))==0;
 }
 bool feedback(Effect e,FeedbackSource src=FeedbackSource::Button,const char* label=nullptr){
@@ -132,6 +137,50 @@ bool feedback(Effect e,FeedbackSource src=FeedbackSource::Button,const char* lab
     if(label){feedbackAt=millis();feedbackEffect=e;++feedbackSerial;snprintf(feedbackText,sizeof(feedbackText),"%s",label);}
     if(restarting||!hapticReady||!feedbackAllowed(hapticSettings,src,nightTime()||localHour()<0,work.focusDeadline!=0,e))return false;
     HapticRequest r{e,millis()};return xQueueSend(hapticEvents,&r,0)==pdTRUE;
+}
+
+
+struct WeatherLocation{int32_t lat=0,lon=0;uint32_t generation=0;bool enabled=false;};
+WeatherLocation weatherLocation;WeatherData weather;
+QueueHandle_t weatherJobs=nullptr,weatherResults=nullptr;
+bool weatherReady=false;uint32_t weatherAttempt=0;
+struct WeatherBuffer{char data[3072];size_t len=0;bool overflow=false;};
+esp_err_t weatherHttp(esp_http_client_event_t* e){
+    if(e->event_id==HTTP_EVENT_ON_DATA){auto* b=static_cast<WeatherBuffer*>(e->user_data);if(e->data_len<0||size_t(e->data_len)>=sizeof(b->data)-b->len){b->overflow=true;return ESP_FAIL;}memcpy(b->data+b->len,e->data,e->data_len);b->len+=e->data_len;b->data[b->len]=0;}return ESP_OK;
+}
+bool fetchWeather(const WeatherLocation& loc,WeatherData& out){
+#if CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
+    char url[380];snprintf(url,sizeof(url),"https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,weather_code,is_day&hourly=precipitation_probability&forecast_hours=4&timezone=GMT&timeformat=unixtime",loc.lat/10000.0,loc.lon/10000.0);
+    WeatherBuffer* b=new(std::nothrow) WeatherBuffer;if(!b)return false;
+    esp_http_client_config_t cfg{};cfg.url=url;cfg.timeout_ms=7000;cfg.event_handler=weatherHttp;cfg.user_data=b;cfg.crt_bundle_attach=esp_crt_bundle_attach;cfg.disable_auto_redirect=true;
+    auto client=esp_http_client_init(&cfg);bool ok=false;
+    if(client){esp_err_t result=esp_http_client_perform(client);ok=result==ESP_OK&&esp_http_client_get_status_code(client)==200&&!b->overflow;esp_http_client_cleanup(client);}
+    if(!ok){delete b;return false;}
+    cJSON* root=cJSON_Parse(b->data);delete b;if(!root)return false;
+    cJSON* current=cJSON_GetObjectItemCaseSensitive(root,"current"),*hourly=cJSON_GetObjectItemCaseSensitive(root,"hourly");
+    cJSON* temp=cJSON_GetObjectItemCaseSensitive(current,"temperature_2m"),*code=cJSON_GetObjectItemCaseSensitive(current,"weather_code"),*day=cJSON_GetObjectItemCaseSensitive(current,"is_day"),*time=cJSON_GetObjectItemCaseSensitive(current,"time");
+    cJSON* probs=cJSON_GetObjectItemCaseSensitive(hourly,"precipitation_probability"),*times=cJSON_GetObjectItemCaseSensitive(hourly,"time");
+    ok=cJSON_IsNumber(temp)&&temp->valuedouble>=-90&&temp->valuedouble<=65&&cJSON_IsNumber(code)&&weatherKind(code->valueint)!=WeatherKind::Unknown&&cJSON_IsNumber(day)&&cJSON_IsNumber(time);
+    if(ok){out.temp=int16_t(lround(temp->valuedouble));out.code=uint8_t(code->valueint);out.day=day->valueint!=0;out.generation=loc.generation;out.fetched=utcNow();
+        // Open-Meteo probability is for the preceding hour: choose the first hourly boundary after current time.
+        for(int i=0;i<cJSON_GetArraySize(times);i++){auto* at=cJSON_GetArrayItem(times,i);auto* pr=cJSON_GetArrayItem(probs,i);if(cJSON_IsNumber(at)&&at->valuedouble>time->valuedouble&&cJSON_IsNumber(pr)&&pr->valueint>=0&&pr->valueint<=100){out.rain=uint8_t(pr->valueint);break;}}
+    }
+    cJSON_Delete(root);return ok&&out.fetched;
+#else
+    (void)loc;(void)out;return false;
+#endif
+}
+void weatherTask(void*){WeatherLocation loc;for(;;){if(xQueueReceive(weatherJobs,&loc,portMAX_DELAY)==pdTRUE){WeatherData d;d.generation=loc.generation;if(loc.enabled&&fetchWeather(loc,d))xQueueOverwrite(weatherResults,&d);else {d.fetched=0;xQueueOverwrite(weatherResults,&d);}}}}
+void weatherBegin(){
+    weatherLocation.enabled=prefsOK&&prefs.getBool("weather-on",false);weatherLocation.lat=prefsOK?prefs.getInt("weather-lat",0):0;weatherLocation.lon=prefsOK?prefs.getInt("weather-lon",0):0;weatherLocation.generation=1;
+    if(weatherLocation.lat<-900000||weatherLocation.lat>900000||weatherLocation.lon<-1800000||weatherLocation.lon>1800000)weatherLocation.enabled=false;
+    weatherJobs=xQueueCreate(1,sizeof(WeatherLocation));weatherResults=xQueueCreate(1,sizeof(WeatherData));if(weatherJobs&&weatherResults&&xTaskCreate(weatherTask,"weather",6144,nullptr,1,nullptr)==pdPASS)weatherReady=true;
+}
+void tickWeather(){
+    if(!weatherReady)return;WeatherData d;if(xQueueReceive(weatherResults,&d,0)==pdTRUE&&d.generation==weatherLocation.generation&&d.fetched)weather=d;
+    if(!weatherLocation.enabled||setupMode||WiFi.status()!=WL_CONNECTED||!utcNow())return;
+    uint32_t now=millis();uint32_t interval=weather.fresh(utcNow())?900000u:120000u;
+    if(!weatherAttempt||uint32_t(now-weatherAttempt)>=interval){weatherAttempt=now?now:1;xQueueOverwrite(weatherJobs,&weatherLocation);}
 }
 
 void buildWifiQR(){
@@ -181,7 +230,8 @@ void pollFSR(uint32_t now){
 // Legacy ABI is kept only for importing the original preview save.
 struct LegacySave { uint32_t magic; uint8_t happiness,energy,fullness,bond; uint32_t xp,coins,ageMinutes; };
 static_assert(sizeof(LegacySave)==20,"legacy layout");
-const char* const SAVE_KEYS[]={"pet-v7-a","pet-v7-b"};
+const char* const SAVE_KEYS[]={"pet-v8-a","pet-v8-b"};
+const char* const V7_KEYS[]={"pet-v7-a","pet-v7-b"};
 const char* const V6_KEYS[]={"pet-v6-a","pet-v6-b"};
 const char* const V5_KEYS[]={"pet-v5-a","pet-v5-b"};
 const char* const V4_KEYS[]={"pet-v4-a","pet-v4-b"};
@@ -200,7 +250,7 @@ bool readWorld(const char* key,Pet& p,Productivity& w,Adventure& a,uint32_t& seq
     if(!prefs.isKey(key))return false;
     uint8_t b[GAME_SAVE_SIZE];
     size_t n=prefs.getBytesLength(key);
-    if((n!=sizeof(b)&&n!=V6_GAME_SIZE&&n!=WORLD_SAVE_SIZE&&n!=V4_WORLD_SIZE)||prefs.getBytes(key,b,n)!=n||!decodeGame(b,n,p,w,a,seq)){
+    if((n!=sizeof(b)&&n!=V7_GAME_SIZE&&n!=V6_GAME_SIZE&&n!=WORLD_SAVE_SIZE&&n!=V4_WORLD_SIZE)||prefs.getBytes(key,b,n)!=n||!decodeGame(b,n,p,w,a,seq)){
         Serial.printf("[save] Invalid combined slot %s\n",key);return false;
     }return true;
 }
@@ -232,16 +282,18 @@ void loadPet(){
         Serial.printf("[save] RESTORED slot=%s gen=%lu bond=%u age=%lu happiness=%u energy=%u fullness=%u\n",SAVE_KEYS[activeSaveSlot],(unsigned long)saveGeneration,unsigned(pet.bond),(unsigned long)pet.ageMinutes,unsigned(pet.happiness),unsigned(pet.energy),unsigned(pet.fullness));
         return;
     }
+    const bool v7a=readWorld(V7_KEYS[0],a,wa,aa,sa),v7b=readWorld(V7_KEYS[1],b,wb,ab,sb);
+    if(v7a||v7b){bool takeB=v7b&&(!v7a||newerSave(sb,sa));pet=takeB?b:a;work=takeB?wb:wa;adventure=takeB?ab:aa;saveGeneration=takeB?sb:sa;dirty=true;savePet("v8-migration");return;}
     const bool v6a=readWorld(V6_KEYS[0],a,wa,aa,sa),v6b=readWorld(V6_KEYS[1],b,wb,ab,sb);
-    if(v6a||v6b){bool takeB=v6b&&(!v6a||newerSave(sb,sa));pet=takeB?b:a;work=takeB?wb:wa;adventure=takeB?ab:aa;saveGeneration=takeB?sb:sa;dirty=true;savePet("v7-migration");return;}
+    if(v6a||v6b){bool takeB=v6b&&(!v6a||newerSave(sb,sa));pet=takeB?b:a;work=takeB?wb:wa;adventure=takeB?ab:aa;saveGeneration=takeB?sb:sa;dirty=true;savePet("v8-migration");return;}
     const bool v5a=readWorld(V5_KEYS[0],a,wa,aa,sa),v5b=readWorld(V5_KEYS[1],b,wb,ab,sb);
-    if(v5a||v5b){bool takeB=v5b&&(!v5a||newerSave(sb,sa));pet=takeB?b:a;work=takeB?wb:wa;adventure=takeB?ab:aa;saveGeneration=takeB?sb:sa;dirty=true;savePet("v7-migration");return;}
+    if(v5a||v5b){bool takeB=v5b&&(!v5a||newerSave(sb,sa));pet=takeB?b:a;work=takeB?wb:wa;adventure=takeB?ab:aa;saveGeneration=takeB?sb:sa;dirty=true;savePet("v8-migration");return;}
     const bool v4a=readWorld(V4_KEYS[0],a,wa,aa,sa),v4b=readWorld(V4_KEYS[1],b,wb,ab,sb);
-    if(v4a||v4b){bool takeB=v4b&&(!v4a||newerSave(sb,sa));pet=takeB?b:a;work=takeB?wb:wa;adventure=takeB?ab:aa;saveGeneration=takeB?sb:sa;dirty=true;Serial.println("[save] RESTORED v4; migrating v5");savePet("v7-migration");return;}
+    if(v4a||v4b){bool takeB=v4b&&(!v4a||newerSave(sb,sa));pet=takeB?b:a;work=takeB?wb:wa;adventure=takeB?ab:aa;saveGeneration=takeB?sb:sa;dirty=true;Serial.println("[save] RESTORED v4; migrating v5");savePet("v8-migration");return;}
     const bool v3a=readSave(V3_KEYS[0],a,sa),v3b=readSave(V3_KEYS[1],b,sb);
-    if(v3a||v3b){bool takeB=v3b&&(!v3a||newerSave(sb,sa));pet=takeB?b:a;saveGeneration=takeB?sb:sa;dirty=true;Serial.println("[save] RESTORED v3; migrating to combined v4");savePet("v7-migration");return;}
+    if(v3a||v3b){bool takeB=v3b&&(!v3a||newerSave(sb,sa));pet=takeB?b:a;saveGeneration=takeB?sb:sa;dirty=true;Serial.println("[save] RESTORED v3; migrating to combined v4");savePet("v8-migration");return;}
     const bool oldA=readSave(V2_KEYS[0],a,sa),oldB=readSave(V2_KEYS[1],b,sb);
-    if(oldA||oldB){bool takeB=oldB&&(!oldA||newerSave(sb,sa));pet=takeB?b:a;saveGeneration=takeB?sb:sa;dirty=true;Serial.println("[save] RESTORED v2; migrating without deleting original");savePet("v7-migration");return;}
+    if(oldA||oldB){bool takeB=oldB&&(!oldA||newerSave(sb,sa));pet=takeB?b:a;saveGeneration=takeB?sb:sa;dirty=true;Serial.println("[save] RESTORED v2; migrating without deleting original");savePet("v8-migration");return;}
     if(prefs.isKey("pet-v1")){
         LegacySave old{};
         if(prefs.getBytesLength("pet-v1")==sizeof(old)&&prefs.getBytes("pet-v1",&old,sizeof(old))==sizeof(old)&&old.magic==0x50504C31u&&old.happiness<=100&&old.energy<=100&&old.fullness<=100&&old.bond<=100){
@@ -292,6 +344,24 @@ void drawFocusHome(uint32_t now){
     drawSprite(life.frame(now),86,13+life.sample(now).lift,life.facingLeft());
     display.drawHLine(0,55,128);display.drawStr(2,63,"Hold: controls");display.drawStr(93,63,"2 Menu");
 }
+void weatherIcon(int x,int y,WeatherKind kind,bool day){
+    if(kind==WeatherKind::Clear){if(day){display.drawCircle(x+4,y+4,2);display.drawPixel(x+4,y);display.drawPixel(x+4,y+8);display.drawPixel(x,y+4);display.drawPixel(x+8,y+4);}else{display.drawDisc(x+4,y+4,3);display.setDrawColor(0);display.drawDisc(x+6,y+2,3);display.setDrawColor(1);}return;}
+    if(kind==WeatherKind::Fog){for(int i=1;i<8;i+=3)display.drawHLine(x,y+i,9);return;}
+    display.drawCircle(x+3,y+3,2);display.drawCircle(x+6,y+4,2);display.drawHLine(x+1,y+6,7);
+    if(kind==WeatherKind::Rain||kind==WeatherKind::Storm){display.drawPixel(x+2,y+8);display.drawPixel(x+5,y+8);display.drawPixel(x+8,y+8);}
+    if(kind==WeatherKind::Snow){display.drawPixel(x+1,y+8);display.drawPixel(x+4,y+8);display.drawPixel(x+7,y+8);}
+}
+void drawHomeHeader(uint32_t utc){
+    char clock[8]="--:--";if(utc&&pet.zoneSet){unsigned min=unsigned((int64_t(utc)/60+pet.utcOffset+1440)%1440);snprintf(clock,sizeof(clock),"%02u:%02u",min/60,min%60);}
+    display.setFont(u8g2_font_5x7_tr);int tx=128-display.getStrWidth(clock);display.drawStr(tx,7,clock);int left=tx-3;
+    if(weatherLocation.enabled){char wx[20];if(weather.fresh(utc)){WeatherKind kind=weatherKind(weather.code);bool wet=kind==WeatherKind::Rain||kind==WeatherKind::Storm;
+        if(wet&&weather.rain<=100)snprintf(wx,sizeof(wx),"%u%%",unsigned(weather.rain));else snprintf(wx,sizeof(wx),"%dC",int(weather.temp));
+        left-=display.getStrWidth(wx);display.drawStr(left,7,wx);left-=11;weatherIcon(left,0,kind,weather.day);
+    }else{left-=15;display.drawStr(left,7,"--");}}
+    if(WiFi.status()==WL_CONNECTED&&left>6){left-=6;display.drawPixel(left+2,3);display.drawHLine(left,5,5);}
+    char name[17];snprintf(name,sizeof(name),"%s",pet.name);while(name[0]&&display.getStrWidth(name)>left-2)name[strlen(name)-1]=0;display.drawStr(0,7,name);
+}
+
 void drawHabitat(uint32_t now){
     if(work.focusDeadline){drawFocusHome(now);return;}
     bool night=nightTime();
@@ -321,10 +391,7 @@ void drawHabitat(uint32_t now){
     if(sample.lift<0){int w=18+sample.lift;display.drawHLine(x+20-w/2,53,w);}
     drawSprite(sample.frame,x,14+sample.lift,life.facingLeft());
     display.setFont(u8g2_font_5x7_tr);
-    const char* label=away?locationName(adventure.destination):activityName(life.activity());char clockLabel[12];uint32_t utc=utcNow();if(utc&&pet.zoneSet){unsigned min=unsigned((int64_t(utc)/60+pet.utcOffset+1440)%1440);snprintf(clockLabel,sizeof(clockLabel),"%02u:%02u",min/60,min%60);}else snprintf(clockLabel,sizeof(clockLabel),"--:--");int tx=128-display.getStrWidth(clockLabel);
-    char shortName[17];std::strncpy(shortName,pet.name,sizeof(shortName));shortName[16]=0;
-    while(display.getStrWidth(shortName)>tx-4&&shortName[0])shortName[std::strlen(shortName)-1]=0;
-    display.drawStr(0,7,shortName);display.drawStr(tx,7,clockLabel);if(WiFi.status()==WL_CONNECTED){display.drawPixel(tx-4,3);display.drawHLine(tx-6,5,5);}
+    const char* label=away?locationName(adventure.destination):activityName(life.activity());drawHomeHeader(utcNow());
     if(life.animation()==Clip::Sleep||life.animation()==Clip::Dream||life.animation()==Clip::SleepSigh){uint32_t t=life.phase(now);int dy=int(t/550);display.drawStr(x+29,22-dy,"z");display.drawStr(x+35,16-dy,"Z");}
     if(life.activity()==Activity::Cuddle){int h=x+30;display.drawBox(h,12,2,2);display.drawBox(h+3,12,2,2);display.drawBox(h,14,5,1);display.drawBox(h+1,15,3,1);display.drawPixel(h+2,16);}
     if(life.activity()==Activity::Curious)display.drawStr(x+35,15,"?");
@@ -335,8 +402,7 @@ void drawHabitat(uint32_t now){
     }else if(work.focusPaused){display.drawStr(0,63,"Focus paused");}
     else if(adventure.ready(utcNow())){display.drawStr(0,63,"Loot ready! 2x menu");}
     else if(away){char t[26];uint32_t u=utcNow();if(u)snprintf(t,sizeof(t),"Trip %lu min left",(unsigned long)((adventure.deadline-u+59)/60));else snprintf(t,sizeof(t),"Trip: syncing time");display.drawStr(0,63,t);}
-    else if(reminderText[0]&&uint32_t(now-reminderAt)<8000){display.drawStr(0,63,reminderText);}
-    else{display.drawStr(0,63,label);display.drawStr(93,63,"2 Menu");}
+    else{unsigned tasks=adventure.reminders.openTasks(work),habits=work.due()-work.done();char b[20];if((tasks||habits)&&uint32_t(now/5000)%2){snprintf(b,sizeof(b),"T:%u H:%u",tasks,habits);display.drawStr(0,63,b);}else display.drawStr(0,63,label);display.drawStr(93,63,"2 Menu");}
 }
 void drawNavigation(uint32_t now);
 void render(){
@@ -346,7 +412,8 @@ void render(){
     else if(setupMode){display.drawStr(0,7,"JOIN WI-FI:");display.drawStr(0,17,apName.c_str());display.drawStr(0,28,"Wi-Fi password:");display.drawStr(0,38,apPassword.c_str());display.drawStr(0,49,"Open 192.168.4.1");display.drawStr(0,60,"Web: sahoor / 1209");}
     else if(nav.page!=Page::Home){drawNavigation(now);}
     else {drawHabitat(now);
-        if(!work.focusDeadline&&feedbackText[0]&&uint32_t(now-feedbackAt)<1800){
+        if(!work.focusDeadline&&reminderId>=0&&uint32_t(now-reminderAt)<15000){display.setDrawColor(1);display.drawRBox(0,32,128,32,2);display.setDrawColor(0);display.drawStr(3,40,reminderId>=int(WORK_SLOTS)?"HABIT REMINDER":"TASK REMINDER");char line[25];snprintf(line,sizeof(line),"%.24s",reminderText);display.drawStr(3,50,line);display.drawStr(3,61,"2x open / hold focus");display.setDrawColor(1);}
+        else if(!work.focusDeadline&&feedbackText[0]&&uint32_t(now-feedbackAt)<1800){
             if((feedbackEffect==Effect::Celebrate||feedbackEffect==Effect::FocusDone||feedbackEffect==Effect::Knock)&&uint32_t(now-feedbackAt)<650){unsigned dt=now-feedbackAt;int spread=4+int(uiEase(dt,500,12));for(int i=0;i<3;i++){int xx=64+(i-1)*spread*2,yy=12+int((dt/90+i*3)%7);display.drawHLine(xx-1,yy,3);display.drawVLine(xx,yy-1,3);}}display.setDrawColor(1);display.drawBox(0,55,128,9);display.setDrawColor(0);char label[26];snprintf(label,sizeof(label),"%.24s",feedbackText);display.drawStr(2,63,label);display.setDrawColor(1);unsigned w=uiEase(now-feedbackAt,180,128);display.drawHLine(0,54,w);}
         if(fsr.pressing()){unsigned w=unsigned(fsr.holdElapsed(now)*128/GestureInput::HoldTime);display.drawHLine(0,8,w>128?128:w);}
     }
@@ -363,15 +430,16 @@ void sendState(){
 }
 void tickWork(){
     const uint32_t d=localDay();
-    bool changed=work.roll(d);
+    bool changed=work.roll(d);if(changed)for(unsigned i=0;i<WORK_SLOTS;i++)adventure.reminders.clearHabit(i);
     const bool finished=work.finishFocus(utcNow(),d,pet);
     life.setFocus(work.focusDeadline!=0,millis());
     if(finished){changed=true;life.greet(millis());}
     uint32_t now=millis(),utc=utcNow();bool reminderFired=false;
-    if(!setupMode&&!work.focusDeadline&&utc&&pet.zoneSet&&(!reminderText[0]||uint32_t(now-reminderAt)>=8000)){
+    if(reminderId>=0&&(!adventure.reminders.pending(work,reminderId>=int(WORK_SLOTS),unsigned(reminderId)%WORK_SLOTS,d)||uint32_t(now-reminderAt)>=15000)&&nav.page!=Page::Reminder){reminderId=-1;reminderText[0]=0;}
+    if(!setupMode&&!work.focusDeadline&&utc&&pet.zoneSet&&!nightTime()&&reminderId<0&&nav.page==Page::Home){
         unsigned minute=unsigned((int64_t(utc)/60+pet.utcOffset)%1440);
-        int i=work.dueReminder(d,minute);
-        if(i>=0){std::strncpy(reminderText,work.habits[i].title,TITLE_SIZE);reminderAt=now;changed=true;reminderFired=true;Serial.printf("[habit] Reminder: %s\n",reminderText);}
+        int i=adventure.reminders.next(work,d,minute,utc);
+        if(i>=0){reminderId=i;std::strncpy(reminderText,i>=int(WORK_SLOTS)?work.habits[i-WORK_SLOTS].title:work.tasks[i].title,TITLE_SIZE);reminderAt=now;work.changed();changed=true;reminderFired=true;Serial.printf("[reminder] %s\n",reminderText);}
     }
     if(changed){dirty=true;bool saved=savePet("productivity-clock");if(finished)feedback(saved?Effect::FocusDone:Effect::Error,FeedbackSource::Ambient,saved?"Focus complete!":"Focus save pending");else if(reminderFired&&saved)feedback(Effect::Reminder,FeedbackSource::Ambient,reminderText);}
     static bool clockSeen=false;static uint32_t tripSeen=0,fishSeen=0,plotSeen[PLOTS]={};
@@ -405,7 +473,7 @@ void sendWork(){
     char b[256];
     json="{\"revision\":"+String(work.revision)+",\"day\":"+String(work.day)+",\"clockReady\":"+(work.today(localDay())?"true":"false")+",\"utc\":"+String(utcNow())+",\"coins\":"+String(pet.coins)+",\"xp\":"+String(pet.xp);
     json+=",\"focusDeadline\":"+String(work.focusDeadline)+",\"focusMinutes\":"+String(work.focusMinutes)+",\"due\":"+String(work.due())+",\"done\":"+String(work.done())+",\"claimed\":"+(work.questClaimed?"true":"false")+",\"saveStatus\":\""+String((!prefsOK||saveFault)?"error":dirty?"pending":"saved")+"\"";
-    json+=",\"paused\":"+String(work.focusPaused)+",\"weeklyDays\":"+String(work.weeklyDays)+",\"weeklyClaimed\":"+(work.weeklyClaimed?"true":"false")+",\"owned\":"+String(work.owned)+",\"equipped\":"+String(work.equipped)+",\"reminder\":\""+String(!work.focusDeadline&&reminderText[0]&&uint32_t(millis()-reminderAt)<8000?reminderText:"")+"\",\"habits\":[";
+    json+=",\"paused\":"+String(work.focusPaused)+",\"weeklyDays\":"+String(work.weeklyDays)+",\"weeklyClaimed\":"+(work.weeklyClaimed?"true":"false")+",\"owned\":"+String(work.owned)+",\"equipped\":"+String(work.equipped)+",\"reminder\":\""+String(!work.focusDeadline&&reminderText[0]&&uint32_t(millis()-reminderAt)<15000?reminderText:"")+"\",\"habits\":[";
     bool first=true;
     for(unsigned i=0;i<WORK_SLOTS;i++){const Habit& h=work.habits[i];if(!h.title[0])continue;
         if(!first)json+=',';first=false;
@@ -413,9 +481,9 @@ void sendWork(){
     }
     json+="],\"tasks\":[";first=true;
     for(unsigned i=0;i<WORK_SLOTS;i++){const Task& t=work.tasks[i];if(!t.title[0])continue;if(!first)json+=',';first=false;
-        snprintf(b,sizeof(b),"{\"slot\":%u,\"title\":\"%s\",\"done\":%s}",i,t.title,t.done?"true":"false");json+=b;
+        snprintf(b,sizeof(b),"{\"slot\":%u,\"title\":\"%s\",\"done\":%s,\"remindAt\":%lu}",i,t.title,t.done?"true":"false",(unsigned long)adventure.reminders.tasks[i].deadline);json+=b;
     }
-    json+="],\"tripDeadline\":"+String(adventure.deadline)+",\"destination\":"+String(adventure.destination)+",\"trips\":"+String(adventure.completed)+",\"brightness\":"+String(adventure.brightness)+",\"items\":[";
+    json+="],\"reminderId\":"+String(reminderId)+",\"tripDeadline\":"+String(adventure.deadline)+",\"destination\":"+String(adventure.destination)+",\"trips\":"+String(adventure.completed)+",\"brightness\":"+String(adventure.brightness)+",\"items\":[";
     for(unsigned i=0;i<ITEMS;i++){if(i)json+=',';json+=String(adventure.items[i]);}
     json+="],\"plots\":[";
     for(unsigned i=0;i<PLOTS;i++){if(i)json+=',';json+="{\"deadline\":"+String(adventure.plots[i].deadline)+",\"watered\":"+(adventure.plots[i].watered?"true":"false")+"}";}
@@ -461,17 +529,20 @@ void mutateWork(){
     const String op=server.arg("op"),title=server.arg("title");uint32_t i=0,k=0,d=0,target=0,value=0;
     bool ok=false;const uint32_t day=localDay(),coins=pet.coins,before=work.revision;
     if(op=="habitAdd"&&numberArg("kind",k)&&numberArg("days",d)&&numberArg("target",target))ok=work.addHabit(title.c_str(),k,d,target);
-    else if(op=="habitRemove"&&numberArg("slot",i))ok=work.removeHabit(i);
+    else if(op=="habitRemove"&&numberArg("slot",i)){ok=work.removeHabit(i);if(ok)adventure.reminders.clearHabit(i);}
     else if(op=="habitProgress"&&numberArg("slot",i)&&numberArg("value",value))ok=work.progressHabit(i,value,day,pet);
     else if(op=="taskAdd")ok=work.addTask(title.c_str());
-    else if(op=="taskRemove"&&numberArg("slot",i))ok=work.removeTask(i);
+    else if(op=="taskRemove"&&numberArg("slot",i)){ok=work.removeTask(i);if(ok)adventure.reminders.clearTask(i);}
     else if(op=="taskFinish"&&numberArg("slot",i))ok=work.finishTask(i,day,pet);
     else if(op=="questClaim")ok=work.claim(day,pet);
     else if(op=="focusStart"&&numberArg("minutes",value))ok=work.startFocus(utcNow(),day,value);
     else if(op=="focusCancel")ok=work.cancelFocus();
     else if(op=="focusPause")ok=work.pauseFocus(utcNow());
     else if(op=="focusResume")ok=work.resumeFocus(utcNow(),day);
-    else if(op=="reminder"&&numberArg("slot",i)&&numberArg("value",value))ok=work.setReminder(i,value);
+    else if(op=="reminder"&&numberArg("slot",i)&&numberArg("value",value)){ok=work.setReminder(i,value);if(ok){adventure.reminders.clearHabit(i);work.changed();}}
+    else if(op=="taskReminder"&&numberArg("slot",i)&&numberArg("value",value)&&(value==0||(utcNow()&&value>=utcNow()&&value-utcNow()<=366u*86400u))){ok=adventure.reminders.setTask(work,i,value);if(ok)work.changed();}
+    else if(op=="reminderSnooze"&&numberArg("slot",i)&&i<2*WORK_SLOTS){ok=adventure.reminders.snooze(work,int(i),day,utcNow());if(ok){work.changed();if(reminderId==int(i)){reminderId=-1;reminderText[0]=0;}}}
+    else if(op=="reminderDismiss"&&numberArg("slot",i)&&i<2*WORK_SLOTS&&reminderId==int(i)){reminderId=-1;reminderText[0]=0;ok=true;}
     else if(op=="history"&&numberArg("slot",i)&&numberArg("offset",k)&&numberArg("value",value)&&value<=1)ok=work.correctHistory(i,k,value!=0,day);
     else if(op=="weeklyClaim")ok=work.claimWeekly(day,pet);
     else if(op=="buy"&&numberArg("slot",i))ok=work.buy(i,pet);
@@ -516,9 +587,9 @@ void toast(const char* text,uint32_t now){snprintf(toastText,sizeof(toastText),"
 unsigned menuCount(Page page){
     unsigned n=0;if(groupItems(page,n))return n;
     switch(page){case Page::Root:return 4;case Page::Care:return 4;case Page::Focus:return work.focusDeadline||work.focusPaused?2:5;
-    case Page::Habits:case Page::Tasks:return listCount(page);case Page::Quests:return 2;case Page::World:return adventure.active()?1:LOCATIONS;case Page::Bag:return ITEMS;case Page::Shop:return 3;case Page::Settings:return 4;case Page::Haptics:return 4;case Page::Stats:return 1;case Page::Network:return 2;case Page::Studio:return uint8_t(Clip::Count);case Page::Help:return 3;case Page::Confirm:return 2;case Page::Garden:return 4;case Page::Craft:return RECIPES;case Page::Fishing:return 1;case Page::Aquarium:return 1;case Page::Games:return adventure.gamePhase==2?4:1;default:return 1;}
+    case Page::Habits:case Page::Tasks:return listCount(page);case Page::Quests:return 2;case Page::World:return adventure.active()?1:LOCATIONS;case Page::Bag:return ITEMS;case Page::Shop:return 3;case Page::Settings:return 4;case Page::Haptics:return 4;case Page::Reminder:return 3;case Page::Stats:return 1;case Page::Network:return 2;case Page::Studio:return uint8_t(Clip::Count);case Page::Help:return 3;case Page::Confirm:return 2;case Page::Garden:return 4;case Page::Craft:return RECIPES;case Page::Fishing:return 1;case Page::Aquarium:return 1;case Page::Games:return adventure.gamePhase==2?4:1;default:return 1;}
 }
-const char* pageName(Page page){for(unsigned i=0;i<4;i++)if(LAUNCH[i]==page)return LAUNCH_NAMES[i];for(unsigned i=0;i<sizeof(ROOT_PAGES)/sizeof(ROOT_PAGES[0]);i++)if(ROOT_PAGES[i]==page)return ROOT_NAMES[i];return page==Page::Root?"PocketPal":page==Page::Confirm?"Are you sure?":"PocketPal";}
+const char* pageName(Page page){for(unsigned i=0;i<4;i++)if(LAUNCH[i]==page)return LAUNCH_NAMES[i];for(unsigned i=0;i<sizeof(ROOT_PAGES)/sizeof(ROOT_PAGES[0]);i++)if(ROOT_PAGES[i]==page)return ROOT_NAMES[i];return page==Page::Root?"PocketPal":page==Page::Confirm?"Are you sure?":page==Page::Reminder?"Reminder":"PocketPal";}
 MenuCard card(Page page,unsigned i){
     MenuCard c{};c.icon=0;
     unsigned n=0;const Page* group=groupItems(page,n);
@@ -730,6 +801,8 @@ void drawNavigation(uint32_t now){
     }else if(nav.page==Page::Garden){drawGarden(now);
     }else if(nav.page==Page::Fishing||nav.page==Page::Aquarium){drawLake(now,nav.page==Page::Aquarium);
     }else if(nav.page==Page::Games){drawMemory(now);
+    }else if(nav.page==Page::Reminder){
+        fitText(2,19,124,reminderText);const char* names[]={"Open checklist","Snooze 10 min","Dismiss"};for(unsigned i=0;i<3;i++){int y=22+int(i)*11;selectedBox(0,y,128,10,nav.index==i);display.drawStr(3,y+8,names[i]);display.setDrawColor(1);}
     }else if(nav.page==Page::Haptics){
         for(unsigned i=0;i<4;i++){MenuCard c=card(nav.page,i);int y=11+int(i)*11;bool on=nav.index==i;selectedBox(0,y,128,10,on);fitText(3,y+8,62,c.title);char v[20];if(i==0)snprintf(v,sizeof(v),"%s",hapticSettings.enabled?"ON":"OFF");else if(i==1)snprintf(v,sizeof(v),"%u%%",unsigned(hapticSettings.intensity));else if(i==2)snprintf(v,sizeof(v),"%s",hapticSettings.profile==0?"Soft":hapticSettings.profile==1?"Balanced":"Expressive");else snprintf(v,sizeof(v),"2x test");rightText(125,y+8,v);display.setDrawColor(1);}
     }else if(nav.page==Page::Care){
@@ -784,6 +857,7 @@ void executeMenu(Page page,unsigned i,uint32_t now,bool confirmed=false){
     if(page==Page::Habits||page==Page::Tasks){i=listSlot(page,i);if(i==WORK_SLOTS)return;}
     const uint32_t before=work.revision,coins=pet.coins,xp=pet.xp,day=localDay();bool ok=false;
     uint32_t oldProgress=page==Page::Habits?work.habits[i].progress:0;
+    if(page==Page::Reminder){int id=reminderId;bool habit=id>=int(WORK_SLOTS);unsigned slot=id<0?WORK_SLOTS:unsigned(id)%WORK_SLOTS;if(!adventure.reminders.pending(work,habit,slot,day)){reminderId=-1;reminderText[0]=0;nav.enter(Page::Home,now);feedback(Effect::Soft);return;}if(i==1){if(!prefsOK||!adventure.reminders.snooze(work,id,day,utcNow())){toast("Cannot snooze",now);feedback(Effect::Error);return;}work.changed();dirty=true;bool saved=savePet("snooze");feedback(saved?Effect::Click:Effect::Error);}else feedback(i==0?Effect::Click:Effect::Soft);reminderId=-1;reminderText[0]=0;if(i==0){Page dest=habit?Page::Habits:Page::Tasks;unsigned ordinal=0;for(unsigned k=0;k<slot;k++)if(habit?work.habits[k].title[0]:work.tasks[k].title[0])++ordinal;nav.enter(Page::Home,now);nav.push(dest,now,ordinal);}else nav.enter(Page::Home,now);return;}
     if(page==Page::Root){nav.push(LAUNCH[i],now);feedback(Effect::Click);return;}
     unsigned groupSize=0;const Page* children=groupItems(page,groupSize);if(children&&i<groupSize){Page dest=children[i];nav.push(dest,now,dest==Page::Focus&&!work.focusDeadline&&!work.focusPaused?2:0);feedback(Effect::Click);return;}
     if(page==Page::Care){static const Action a[]={Action::Feed,Action::Pet,Action::Play,Action::Rest};if(applyAction(a[i],now))nav.enter(Page::Home,now);else toast("Give bunny a moment",now);return;}
@@ -825,7 +899,7 @@ void executeMenu(Page page,unsigned i,uint32_t now,bool confirmed=false){
 }
 void navigate(Gesture g,uint32_t now){
     nav.lastInput=now;toastText[0]=0;
-    if(nav.page==Page::Home){if(g==Gesture::Tap)applyAction(Action::Pet,now);else if(g==Gesture::Hold){nav.push(Page::Focus,now,work.focusDeadline||work.focusPaused?0:2);feedback(Effect::Knock);}else{nav.push(Page::Root,now);feedback(Effect::Click);}return;}
+    if(nav.page==Page::Home){if(g==Gesture::Tap)applyAction(Action::Pet,now);else if(g==Gesture::Hold){nav.push(Page::Focus,now,work.focusDeadline||work.focusPaused?0:2);feedback(Effect::Knock);}else{nav.push(!work.focusDeadline&&reminderId>=0&&uint32_t(now-reminderAt)<15000?Page::Reminder:Page::Root,now);feedback(Effect::Click);}return;}
     if(g==Gesture::Hold){nav.back(now);feedback(nav.page==Page::Home?Effect::Soft:Effect::Knock);return;}
     unsigned count=menuCount(nav.page);if(nav.index>=count)nav.index=0;
     if(!count){feedback(Effect::Soft);return;}
@@ -839,9 +913,15 @@ void navigate(Gesture g,uint32_t now){
 void sendHaptics(){
     const auto& s=hapticSettings;char b[350];snprintf(b,sizeof(b),"{\"ready\":%s,\"enabled\":%s,\"web\":%s,\"ambient\":%s,\"quiet\":%s,\"instant\":%s,\"intensity\":%u,\"profile\":%u,\"kick\":%u,\"center\":%u,\"amplitude\":%u}",hapticReady?"true":"false",s.enabled?"true":"false",s.web?"true":"false",s.ambient?"true":"false",s.quiet?"true":"false",s.instant?"true":"false",unsigned(s.intensity),unsigned(s.profile),unsigned(s.kick),unsigned(s.center),unsigned(s.amplitude));server.sendHeader("Cache-Control","no-store");server.send(200,"application/json",b);
 }
+void sendWeather(){
+    char b[320];bool fresh=weatherLocation.enabled&&weather.fresh(utcNow());
+    snprintf(b,sizeof(b),"{\"enabled\":%s,\"ready\":%s,\"fresh\":%s,\"lat\":%.4f,\"lon\":%.4f,\"temp\":%d,\"code\":%u,\"rain\":%u,\"day\":%s,\"fetched\":%lu}",weatherLocation.enabled?"true":"false",weatherReady?"true":"false",fresh?"true":"false",weatherLocation.lat/10000.0,weatherLocation.lon/10000.0,int(weather.temp),unsigned(weather.code),unsigned(weather.rain),weather.day?"true":"false",(unsigned long)weather.fetched);server.sendHeader("Cache-Control","no-store");server.send(200,"application/json",b);
+}
 void routes(){
     const char* headers[]={"X-PocketPal"};server.collectHeaders(headers,1);
     server.on("/",HTTP_GET,[]{if(auth()){server.sendHeader("Cache-Control","no-store");server.send_P(200,"text/html; charset=utf-8",PORTAL);}});
+    server.on("/api/weather",HTTP_GET,[]{if(auth())sendWeather();});
+    server.on("/api/weather",HTTP_POST,[]{if(!auth(true))return;uint32_t on=0,lat=0,lon=0;if(!prefsOK||!numberArg("enabled",on)||on>1||!numberArg("lat",lat)||lat>1800000||!numberArg("lon",lon)||lon>3600000){server.send(400,"application/json","{\"error\":\"invalid location\"}");return;}int32_t la=int32_t(lat)-900000,lo=int32_t(lon)-1800000;if(!prefs.putBool("weather-on",false)||!prefs.putInt("weather-lat",la)||!prefs.putInt("weather-lon",lo)||!prefs.putBool("weather-on",on!=0)){server.send(503,"application/json","{\"error\":\"location save failed\"}");return;}weatherLocation.enabled=on;weatherLocation.lat=la;weatherLocation.lon=lo;++weatherLocation.generation;weather=WeatherData{};weatherAttempt=0;sendWeather();});
     server.on("/api/haptics",HTTP_GET,[]{if(auth())sendHaptics();});
     server.on("/api/haptics",HTTP_POST,[]{if(!auth(true))return;uint32_t e=0,w=0,a=0,q=0,i=0,p=0,k=0,c=0,amp=0,instant=0;
         if(!numberArg("enabled",e)||e>1||!numberArg("web",w)||w>1||!numberArg("ambient",a)||a>1||!numberArg("quiet",q)||q>1||!numberArg("instant",instant)||instant>1||!numberArg("intensity",i)||i<10||i>100||!numberArg("profile",p)||p>2||!numberArg("kick",k)||(k!=20&&k!=40&&k!=60)||!numberArg("center",c)||c<1400||c>1600||!numberArg("amplitude",amp)||amp<50||amp>400){server.send(400,"application/json","{\"error\":\"invalid calibration\"}");return;}
@@ -908,13 +988,13 @@ void setup(){
     if(WiFi.status()!=WL_CONNECTED){Serial.printf("[wifi] No station connection; status=%d\n",int(WiFi.status()));startSetupAP();}
     else{MDNS.begin("pocketpal");MDNS.addService("http","tcp",80);Serial.printf("[wifi] Home Wi-Fi connected: %s (setup AP off)\n",WiFi.localIP().toString().c_str());}
     if(esp_reset_reason()==ESP_RST_BROWNOUT||!prefsOK){hapticSettings.enabled=false;Serial.println("[haptic] disabled after brownout");}
-    hapticBegin();life.begin(millis(),esp_random());life.setFocus(work.focusDeadline!=0,millis());routes();lastMinute=lastSave=lastRetry=millis();render();nextFrameUs=micros()+POCKETPAL_FRAME_US;
+    hapticBegin();weatherBegin();life.begin(millis(),esp_random());life.setFocus(work.focusDeadline!=0,millis());routes();lastMinute=lastSave=lastRetry=millis();render();nextFrameUs=micros()+POCKETPAL_FRAME_US;
 }
 void loop(){
     server.handleClient();uint32_t now=millis();pollFSR(now);now=millis();
     if(!clockStarted&&WiFi.status()==WL_CONNECTED){configTime(0,0,"pool.ntp.org","time.nist.gov");clockStarted=true;}
     if(uint32_t(now-presenceAt)>=12u*60u*60u*1000u){presence="Unknown";presenceAt=now;}
-    tickWork();
+    tickWork();tickWeather();
     nav.tick(millis());
     life.tick(pet,millis(),nightTime());
     if(uint32_t(now-lastDiagnostic)>=5000){lastDiagnostic=now;Serial.printf("[animation] frames=%lu transfers=%lu unchanged=%lu avg_us=%lu peak_us=%lu missed=%lu bus=%lu\n",(unsigned long)displayFrames,(unsigned long)displayTransfers,(unsigned long)displaySkipped,(unsigned long)(displayTransfers?displayMicros/displayTransfers:0),(unsigned long)displayPeak,(unsigned long)missedFrames,(unsigned long)POCKETPAL_I2C_HZ);missedFrames=0;displayFrames=displayTransfers=displaySkipped=displayMicros=displayPeak=0;Serial.printf("[status] uptime=%lus heap=%lu mode=%d STA=%d AP=%s clients=%u IP=%s\n",(unsigned long)(now/1000),(unsigned long)ESP.getFreeHeap(),int(WiFi.getMode()),int(WiFi.status()),apReady?"ready":"off",unsigned(WiFi.softAPgetStationNum()),(setupMode?WiFi.softAPIP():WiFi.localIP()).toString().c_str());}if(restarting&&uint32_t(now-restartAt)>1000){hapticSettings.enabled=false;hapticApply();ESP.restart();}
