@@ -22,7 +22,7 @@ struct Adventure {
     // gamePhase: 0 idle, 1 memorize, 2 recall, 3 won, 4 retry.
     bool plant(unsigned i,uint32_t now){
         if(i>=PLOTS||plots[i].deadline||!items[1]||!now||now>UINT32_MAX-600)return false;
-        --items[1];plots[i]={now+600,false};return true;
+        --items[1];plots[i].deadline=now+600;plots[i].watered=false;return true;
     }
     bool water(unsigned i,uint32_t now){
         if(i>=PLOTS||!now||!plots[i].deadline||now>=plots[i].deadline||plots[i].watered)return false;
