@@ -589,7 +589,7 @@ void drawGarden(uint32_t now){
 }
 void fishIcon(int x,int y,unsigned kind,bool flip=false){
     int d=flip?-1:1;
-    display.drawEllipse(x,y,5+int(kind),3);display.drawTriangle(x-d*5,y,x-d*9,y-4,x-d*9,y+4);display.drawPixel(x+d*3,y-1);
+    display.drawRFrame(x-5-int(kind),y-3,11+2*int(kind),7,3);display.drawTriangle(x-d*5,y,x-d*9,y-4,x-d*9,y+4);display.drawPixel(x+d*3,y-1);
     if(kind)display.drawPixel(x,y-1);
 }
 void drawLake(uint32_t now,bool tank){
@@ -600,7 +600,7 @@ void drawLake(uint32_t now,bool tank){
         for(unsigned i=0;i<FISH;i++){
             int x=17+int(i)*42,y=24+int((now/220+i*3)%5);
             if(adventure.fish[i])fishIcon(x,y,i,(now/3200+i)%2);else display.drawStr(x-3,y+3,"-");
-            snprintf(b,sizeof(b),"%u",unsigned(adventure.fish[i]));display.drawStr(x-3,45,b);
+            snprintf(b,sizeof(b),"%u",unsigned(adventure.fish[i]));fitText(x-13,45,30,b);
         }
         return;
     }
@@ -688,7 +688,7 @@ void drawNavigation(uint32_t now){
     }
     display.setFont(u8g2_font_5x7_tr);display.setDrawColor(1);
     if(toastText[0]&&now-toastAt<1800){display.drawBox(0,55,128,9);display.setDrawColor(0);centerLine(62,toastText);display.setDrawColor(1);}
-    else {display.drawHLine(0,55,128);if(!count)centerLine(63,"Hold Back");else if(nav.page==Page::Stats)centerLine(63,"2 OK / Hold Back");else{display.drawStr(2,63,"1 Next");rightText(65,63,"2 OK");rightText(126,63,"Hold Back");}}
+    else {display.drawHLine(0,55,128);if(!count)centerLine(63,"Hold Back");else if(nav.page==Page::Stats||nav.page==Page::Aquarium)centerLine(63,"2 OK / Hold Back");else{display.drawStr(2,63,"1 Next");rightText(65,63,"2 OK");rightText(126,63,"Hold Back");}}
     if(fsr.pressing()){unsigned w=unsigned(fsr.holdElapsed(now)*128/GestureInput::HoldTime);display.drawHLine(0,54,w>128?128:w);}
     else if(fsr.waiting()){display.drawBox(0,53,2,2);display.drawBox(4,53,2,2);}
     else if(now-nav.changedAt<160){unsigned w=uiEase(now-nav.changedAt,160,32);display.drawHLine(0,10,w);}

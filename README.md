@@ -92,3 +92,7 @@ The portable simulation test covers stat boundaries, mood priority, interaction,
 See [one-button navigation and Phase 4](docs/NAVIGATION.md). Tap to pet, double tap to open the menu or hold for Focus; tap next, double select, hold back. Three timed destinations, collection bag, and V6 migration.
 
 The OLED now uses a four-area launcher, contextual lists and dedicated focus/stats screens. See [OLED design](docs/OLED_UI.md).
+
+## Homestead and little games
+
+Garden, crafting, fishing, aquarium, Clover memory and V7 save migration. See [Phase 4](docs/PHASE_4.md).
