@@ -182,7 +182,7 @@ void loadPet(){
     }
     const bool v5a=readWorld(V5_KEYS[0],a,wa,aa,sa),v5b=readWorld(V5_KEYS[1],b,wb,ab,sb);
     if(v5a||v5b){bool takeB=v5b&&(!v5a||newerSave(sb,sa));pet=takeB?b:a;work=takeB?wb:wa;adventure=takeB?ab:aa;saveGeneration=takeB?sb:sa;dirty=true;savePet("v6-migration");return;}
-    const bool v4a=readWorld(V4_KEYS[0],a,wa,sa),v4b=readWorld(V4_KEYS[1],b,wb,sb);
+    const bool v4a=readWorld(V4_KEYS[0],a,wa,aa,sa),v4b=readWorld(V4_KEYS[1],b,wb,ab,sb);
     if(v4a||v4b){bool takeB=v4b&&(!v4a||newerSave(sb,sa));pet=takeB?b:a;work=takeB?wb:wa;adventure=takeB?ab:aa;saveGeneration=takeB?sb:sa;dirty=true;Serial.println("[save] RESTORED v4; migrating v5");savePet("v6-migration");return;}
     const bool v3a=readSave(V3_KEYS[0],a,sa),v3b=readSave(V3_KEYS[1],b,sb);
     if(v3a||v3b){bool takeB=v3b&&(!v3a||newerSave(sb,sa));pet=takeB?b:a;saveGeneration=takeB?sb:sa;dirty=true;Serial.println("[save] RESTORED v3; migrating to combined v4");savePet("v6-migration");return;}
