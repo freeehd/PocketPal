@@ -43,7 +43,7 @@ inline bool feedbackAllowed(const HapticSettings& s,FeedbackSource src,bool quie
 class HapticEngine {
     Pattern active{};uint8_t step=0;uint32_t at=0,last=0,window=0;unsigned used=0;
     bool running=false,initialized=false,windowSet=false;
-    Effect waiting=Effect::Silent;
+    Effect waiting=Effect::Silent;uint32_t waitingAt=0;
     HapticSettings settings{};
     unsigned duration(Pulse p)const{return p.scale?unsigned(p.ms>settings.kick?p.ms:settings.kick):p.ms;}
     unsigned width(Pulse p)const{
@@ -60,7 +60,7 @@ public:
     template<class Driver> bool request(Effect e,uint32_t now,Driver& d){
         if(!settings.enabled||e==Effect::Silent||e>=Effect::Count)return false;
         Pattern p=pattern(e);
-        if(running){if(p.priority>active.priority&&(waiting==Effect::Silent||p.priority>pattern(waiting).priority))waiting=e;return false;}
+        if(running){if(p.priority>active.priority&&(waiting==Effect::Silent||p.priority>pattern(waiting).priority)){waiting=e;waitingAt=now;}return false;}
         if(initialized&&uint32_t(now-last)<90)return false;
         if(!windowSet||uint32_t(now-window)>=5000){window=now;used=0;windowSet=true;}
         unsigned cost=0;for(unsigned i=0;i<p.count;i++)if(p.steps[i].scale)cost+=duration(p.steps[i]);
@@ -81,7 +81,7 @@ public:
     }
     template<class Driver> void idle(uint32_t now,Driver& d){
         if(running)return;
-        if(waiting!=Effect::Silent&&uint32_t(now-last)>=90){Effect e=waiting;waiting=Effect::Silent;if(request(e,now,d))return;}
+        if(waiting!=Effect::Silent&&uint32_t(now-last)>=90){Effect e=waiting;waiting=Effect::Silent;if(uint32_t(now-waitingAt)<=850&&request(e,now,d))return;}
         if(initialized&&uint32_t(now-last)>=300)d.off();
     }
 };

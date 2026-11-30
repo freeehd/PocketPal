@@ -20,6 +20,11 @@
 #include "Adventure.h"
 #include "Navigation.h"
 #include "ChecklistUI.h"
+#include "InteractionEvents.h"
+#include "ServoDriver.h"
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <freertos/queue.h>
 #include "Life.h"
 #include "SpriteBlitter.h"
 #include <time.h>
@@ -49,6 +54,7 @@ static_assert(POCKETPAL_FSR_SENSE != POCKETPAL_FSR_RETURN, "FSR pins must differ
 #define POCKETPAL_SCL 9
 #endif
 static_assert(POCKETPAL_FSR_SENSE != POCKETPAL_SDA && POCKETPAL_FSR_SENSE != POCKETPAL_SCL && POCKETPAL_FSR_RETURN != POCKETPAL_SDA && POCKETPAL_FSR_RETURN != POCKETPAL_SCL, "FSR pins must not overlap OLED");
+static_assert(POCKETPAL_SERVO_PIN!=POCKETPAL_FSR_SENSE&&POCKETPAL_SERVO_PIN!=POCKETPAL_FSR_RETURN&&POCKETPAL_SERVO_PIN!=POCKETPAL_SDA&&POCKETPAL_SERVO_PIN!=POCKETPAL_SCL,"Servo pin conflict");
 using namespace pocketpal;
 U8G2_SH1106_128X64_NONAME_F_HW_I2C display(U8G2_R0,U8X8_PIN_NONE,POCKETPAL_SCL,POCKETPAL_SDA);
 WebServer server(80);
@@ -85,6 +91,49 @@ int activeSaveSlot=-1;
 uint32_t saveGeneration=0;
 bool saveFault=false;
 bool savePet(const char* reason);
+
+HapticSettings hapticSettings;
+struct HapticRequest {Effect effect;uint32_t at;};
+QueueHandle_t hapticEvents=nullptr,hapticConfig=nullptr;
+bool hapticReady=false;
+uint32_t feedbackAt=0,feedbackSerial=0;
+Effect feedbackEffect=Effect::Silent;
+char feedbackText[32]={};
+void hapticTask(void*){
+    ServoDriver driver;HapticEngine engine;HapticSettings config;config.enabled=false;engine.configure(config,driver);
+    for(;;){
+        if(xQueueReceive(hapticConfig,&config,0)==pdTRUE){engine.configure(config,driver);xQueueReset(hapticEvents);}
+        const uint32_t now=millis();engine.tick(now,driver);
+        HapticRequest r;while(xQueueReceive(hapticEvents,&r,0)==pdTRUE)if(uint32_t(now-r.at)<250)engine.request(r.effect,now,driver);
+        engine.idle(now,driver);vTaskDelay(pdMS_TO_TICKS(5)>0?pdMS_TO_TICKS(5):1);
+    }
+}
+void hapticApply(){
+    if(hapticReady)xQueueOverwrite(hapticConfig,&hapticSettings);
+}
+void hapticBegin(){
+    pinMode(POCKETPAL_SERVO_PIN,OUTPUT);digitalWrite(POCKETPAL_SERVO_PIN,LOW);
+    hapticEvents=xQueueCreate(4,sizeof(HapticRequest));hapticConfig=xQueueCreate(1,sizeof(HapticSettings));
+    if(hapticEvents&&hapticConfig&&xTaskCreate(hapticTask,"haptic",3072,nullptr,2,nullptr)==pdPASS){hapticReady=true;hapticApply();}
+    Serial.printf("[haptic] %s GPIO%d\n",hapticReady?"ready":"disabled",POCKETPAL_SERVO_PIN);
+}
+void loadHapticSettings(){
+    uint8_t b[16]={};if(!prefsOK||prefs.getBytesLength("haptic-v1")!=sizeof(b)||prefs.getBytes("haptic-v1",b,sizeof(b))!=sizeof(b)||read32(b+12)!=saveCRC(b,12))return;
+    HapticSettings s;s.enabled=b[0]&1;s.web=b[0]&2;s.ambient=b[0]&4;s.quiet=b[0]&8;s.instant=b[0]&16;s.intensity=b[1];s.profile=b[2];s.kick=b[3];s.center=get16(b+4);s.amplitude=get16(b+6);
+    if(s.valid())hapticSettings=s;
+}
+bool saveHapticSettings(const HapticSettings& s){
+    if(!prefsOK||!s.valid())return false;
+    uint8_t b[16]={},check[16];b[0]=(s.enabled?1:0)|(s.web?2:0)|(s.ambient?4:0)|(s.quiet?8:0)|(s.instant?16:0);b[1]=s.intensity;b[2]=s.profile;b[3]=s.kick;put16(b+4,s.center);put16(b+6,s.amplitude);write32(b+12,saveCRC(b,12));
+    return prefs.putBytes("haptic-v1",b,sizeof(b))==sizeof(b)&&prefs.getBytes("haptic-v1",check,sizeof(check))==sizeof(check)&&memcmp(b,check,sizeof(b))==0;
+}
+void feedback(Effect e,FeedbackSource src=FeedbackSource::Button,const char* label=nullptr){
+    if(e==Effect::Silent)return;
+    if(label){feedbackAt=millis();feedbackEffect=e;++feedbackSerial;snprintf(feedbackText,sizeof(feedbackText),"%s",label);}
+    if(!hapticReady||!feedbackAllowed(hapticSettings,src,nightTime()||localHour()<0,work.focusDeadline!=0,e))return;
+    HapticRequest r{e,millis()};xQueueSend(hapticEvents,&r,0);
+}
+
 void buildWifiQR(){
     // Both fields are generated locally: fixed ASCII SSID and hex password.
     // Version 3-L allows up to 53 bytes in byte mode.
@@ -109,21 +158,22 @@ void drawSetupQR(){
     display.drawStr(43,44,"Tap for password");
     display.drawStr(0,63,"Then: 192.168.4.1");
 }
-bool applyAction(Action action,uint32_t now){
-    if(acted&&uint32_t(now-lastAction)<900)return false;
+bool applyAction(Action action,uint32_t now,FeedbackSource source=FeedbackSource::Button){
+    if(acted&&uint32_t(now-lastAction)<900){feedback(Effect::Error,source);return false;}
     acted=true;lastAction=now;Pet previous=pet;pet.act(action);reaction=action;reactionAt=now;reacting=true;life.react(action,now);
     if(!samePet(previous,pet))dirty=true;
-    if(dirty)savePet("interaction");
+    bool saved=!dirty||savePet("interaction");feedback(saved?careEffect(action):Effect::Error,source,saved?nullptr:"Save pending");
     return true;
 }
 void pollFSR(uint32_t now){
-    Gesture g=fsr.update(digitalRead(POCKETPAL_FSR_SENSE)==LOW,now);
+    bool was=fsr.pressing();Gesture g=fsr.update(digitalRead(POCKETPAL_FSR_SENSE)==LOW,now);
+    if(hapticSettings.instant&&!was&&fsr.pressing())feedback(Effect::Tick);
     if(g==Gesture::None)return;
     if(setupMode){
         nav.enter(Page::Home,now);
         if(apReady&&qrReady){
             if(!manualSetupView)showQR=uint32_t(now-setupViewAt)%28000<20000;
-            showQR=!showQR;manualSetupView=true;
+            showQR=!showQR;manualSetupView=true;feedback(Effect::Click);
         }
         Serial.println("[fsr] Setup screen tap");
     }else navigate(g,now);
@@ -296,6 +346,7 @@ void render(){
     else if(setupMode){display.drawStr(0,7,"JOIN WI-FI:");display.drawStr(0,17,apName.c_str());display.drawStr(0,28,"Wi-Fi password:");display.drawStr(0,38,apPassword.c_str());display.drawStr(0,49,"Open 192.168.4.1");display.drawStr(0,60,"Web: sahoor / 1209");}
     else if(nav.page!=Page::Home){drawNavigation(now);}
     else {drawHabitat(now);
+        if(!work.focusDeadline&&feedbackText[0]&&uint32_t(now-feedbackAt)<1800){display.setDrawColor(1);display.drawBox(0,55,128,9);display.setDrawColor(0);display.drawStr(2,63,feedbackText);display.setDrawColor(1);}
         if(fsr.pressing()){unsigned w=unsigned(fsr.holdElapsed(now)*128/GestureInput::HoldTime);display.drawHLine(0,8,w>128?128:w);}
     }
     flushDisplay();
@@ -315,13 +366,16 @@ void tickWork(){
     const bool finished=work.finishFocus(utcNow(),d,pet);
     life.setFocus(work.focusDeadline!=0,millis());
     if(finished){changed=true;life.greet(millis());}
-    uint32_t now=millis(),utc=utcNow();
+    uint32_t now=millis(),utc=utcNow();bool reminderFired=false;
     if(!setupMode&&!work.focusDeadline&&utc&&pet.zoneSet&&(!reminderText[0]||uint32_t(now-reminderAt)>=8000)){
         unsigned minute=unsigned((int64_t(utc)/60+pet.utcOffset)%1440);
         int i=work.dueReminder(d,minute);
-        if(i>=0){std::strncpy(reminderText,work.habits[i].title,TITLE_SIZE);reminderAt=now;changed=true;Serial.printf("[habit] Reminder: %s\n",reminderText);}
+        if(i>=0){std::strncpy(reminderText,work.habits[i].title,TITLE_SIZE);reminderAt=now;changed=true;reminderFired=true;Serial.printf("[habit] Reminder: %s\n",reminderText);}
     }
-    if(changed){dirty=true;savePet("productivity-clock");}
+    if(changed){dirty=true;bool saved=savePet("productivity-clock");if(finished)feedback(saved?Effect::FocusDone:Effect::Error,FeedbackSource::Ambient,saved?"Focus complete!":"Focus save pending");else if(reminderFired&&saved)feedback(Effect::Reminder,FeedbackSource::Ambient,reminderText);}
+    static bool clockSeen=false;static uint32_t tripSeen=0,fishSeen=0,plotSeen[PLOTS]={};
+    if(utc){if(clockSeen&&!setupMode){if(adventure.deadline&&utc>=adventure.deadline&&tripSeen!=adventure.deadline)feedback(Effect::Depart,FeedbackSource::Ambient,"Rabbit is back!");if(adventure.fishingDeadline&&utc>=adventure.fishingDeadline&&fishSeen!=adventure.fishingDeadline)feedback(Effect::Bite,FeedbackSource::Ambient,"A fish is biting!");for(unsigned i=0;i<PLOTS;i++)if(adventure.plots[i].deadline&&utc>=adventure.plots[i].deadline&&plotSeen[i]!=adventure.plots[i].deadline)feedback(Effect::Reminder,FeedbackSource::Ambient,"Carrots ready!");}
+    tripSeen=adventure.deadline&&utc>=adventure.deadline?adventure.deadline:0;fishSeen=adventure.fishingDeadline&&utc>=adventure.fishingDeadline?adventure.fishingDeadline:0;for(unsigned i=0;i<PLOTS;i++)plotSeen[i]=adventure.plots[i].deadline&&utc>=adventure.plots[i].deadline?adventure.plots[i].deadline:0;clockSeen=true;}
 }
 // The same operations serve OLED and Safari. Each mutation increments the shared revision.
 bool worldAction(const String& op,unsigned i,uint32_t day){
@@ -374,9 +428,33 @@ bool numberArg(const char* name,uint32_t& v){
     String a=server.arg(name);if(!a.length()||a.length()>10)return false;
     uint64_t n=0;for(unsigned i=0;i<a.length();i++){char c=a[i];if(c<'0'||c>'9')return false;n=n*10+unsigned(c-'0');if(n>UINT32_MAX)return false;}v=uint32_t(n);return true;
 }
+
+void actionFeedback(const char* op,unsigned slot,bool ok,bool changed,bool saved,FeedbackSource source){
+    if(!ok||!saved){feedback(Effect::Error,source,!saved?"Save pending":nullptr);return;}
+    bool complete=false,special=false;
+    if(!strcmp(op,"habitProgress")&&slot<WORK_SLOTS){complete=work.habits[slot].progress==work.habits[slot].target;special=complete&&work.due()&&work.done()==work.due();}
+    else if(!strcmp(op,"gameGuess")){complete=adventure.gamePhase==3;special=adventure.gamePhase==4;}
+    else if(!strcmp(op,"reel"))special=adventure.fishingLoot==2;
+    else if(!strcmp(op,"tripCollect"))special=adventure.items[adventure.loot]==1;
+    else if(!strcmp(op,"equip"))complete=slot<3&&(work.equipped&(1u<<slot));
+    else if(!strcmp(op,"craftToggle"))complete=slot<RECIPES&&(adventure.placed&(1u<<slot));
+    Effect e=actionEffect(op,changed,ok,complete,special);
+    const char* label=nullptr;
+    if(changed){if(e==Effect::Celebrate)label=!strcmp(op,"gameGuess")?"Pattern completed!":!strcmp(op,"reel")?"Moon koi caught!":!strcmp(op,"habitProgress")?"All habits complete!":"Well done!";
+        else if(!strcmp(op,"taskFinish"))label="Task complete!";
+        else if(!strcmp(op,"habitProgress")&&complete)label="Habit complete!";
+        else if(!strcmp(op,"harvest"))label="Carrots harvested!";
+        else if(!strcmp(op,"craft"))label="Crafted!";
+        else if(!strcmp(op,"tripCollect"))label="Loot collected!";
+        else if(!strcmp(op,"reel"))label="Fish caught!";
+        else if(!strcmp(op,"gameGuess")&&special)label="Try again";
+    }
+    feedback(e,source,label);
+}
+
 void mutateWork(){
     if(!auth(true))return;
-    if(!prefsOK){server.send(503,"application/json","{\"error\":\"storage unavailable\"}");return;}
+    if(!prefsOK){feedback(Effect::Error,FeedbackSource::Web);server.send(503,"application/json","{\"error\":\"storage unavailable\"}");return;}
     tickWork();
     uint32_t rev=0;if(!numberArg("rev",rev)||rev!=work.revision){server.send(409,"application/json","{\"error\":\"state changed; refresh\"}");return;}
     const String op=server.arg("op"),title=server.arg("title");uint32_t i=0,k=0,d=0,target=0,value=0;
@@ -402,15 +480,15 @@ void mutateWork(){
     else if(op=="brightness"&&numberArg("value",value)&&(value==30||value==90||value==180)){adventure.brightness=uint8_t(value);display.setContrast(adventure.brightness);work.changed();ok=true;}
     else if(op=="plant"||op=="water"||op=="harvest"||op=="craft"||op=="craftToggle"||op=="gameGuess"){if(numberArg("slot",i))ok=worldAction(op,i,day);}
     else if(op=="carrotFeed"||op=="cast"||op=="reel"||op=="gameStart"||op=="gameRecall"||op=="gameReset")ok=worldAction(op,0,day);
-    if(!ok){server.send(400,"application/json","{\"error\":\"invalid action, capacity or clock unavailable\"}");return;}
-    if(work.revision!=before){dirty=true;savePet("productivity");life.setFocus(work.focusDeadline!=0,millis());if(pet.coins>coins)life.greet(millis());}
-    sendWork();
+    if(!ok){feedback(Effect::Error,FeedbackSource::Web);server.send(400,"application/json","{\"error\":\"invalid action, capacity or clock unavailable\"}");return;}
+    bool changed=work.revision!=before,saved=true;if(changed){dirty=true;saved=savePet("productivity");life.setFocus(work.focusDeadline!=0,millis());if(pet.coins>coins)life.greet(millis());}
+    actionFeedback(op.c_str(),i,true,changed,saved,FeedbackSource::Web);sendWork();
 }
 
 
 struct MenuCard {char title[26],detail[26];uint8_t icon;};
-const Page ROOT_PAGES[]={Page::Care,Page::Focus,Page::Habits,Page::Tasks,Page::Quests,Page::World,Page::Bag,Page::Shop,Page::Stats,Page::Settings,Page::Network,Page::Studio,Page::Help,Page::Garden,Page::LakeGroup,Page::Workshop,Page::Fishing,Page::Aquarium,Page::Craft,Page::Games};
-const char* ROOT_NAMES[]={"Care","Focus","Habits","Tasks","Quests","Adventures","Inventory","Shop","Rabbit stats","Settings","Network","Animation studio","How to use","Garden","Lake","Workshop","Fishing","Aquarium","Crafting","Memory game"};
+const Page ROOT_PAGES[]={Page::Care,Page::Focus,Page::Habits,Page::Tasks,Page::Quests,Page::World,Page::Bag,Page::Shop,Page::Stats,Page::Settings,Page::Network,Page::Studio,Page::Help,Page::Garden,Page::LakeGroup,Page::Workshop,Page::Fishing,Page::Aquarium,Page::Craft,Page::Games,Page::Haptics};
+const char* ROOT_NAMES[]={"Care","Focus","Habits","Tasks","Quests","Adventures","Inventory","Shop","Rabbit stats","Settings","Network","Animation studio","How to use","Garden","Lake","Workshop","Fishing","Aquarium","Crafting","Memory game","Haptics"};
 const Page LAUNCH[]={Page::RabbitGroup,Page::TodayGroup,Page::WorldGroup,Page::DeviceGroup};
 const char* LAUNCH_NAMES[]={"Rabbit","Today","World","Device"};
 const Page RABBIT_GROUP[]={Page::Care,Page::Stats,Page::Games};
@@ -422,7 +500,7 @@ const Page DEVICE_GROUP[]={Page::Settings,Page::Network,Page::Studio,Page::Help}
 const Page* groupItems(Page p,unsigned& n){
     switch(p){case Page::RabbitGroup:n=3;return RABBIT_GROUP;case Page::TodayGroup:n=4;return TODAY_GROUP;case Page::WorldGroup:n=4;return WORLD_GROUP;case Page::DeviceGroup:n=4;return DEVICE_GROUP;case Page::Workshop:n=3;return WORKSHOP_GROUP;case Page::LakeGroup:n=2;return LAKE_GROUP;default:n=0;return nullptr;}
 }
-const char* ROOT_HINTS[]={"Feed, pet, play, rest","Read together","Daily progress","Finish a task","Claim your rewards","Explore the world","Your discoveries","Decorate the burrow","How is your bunny?","Screen and presence","Open the web app","Preview the rabbit","One button, 3 gestures","Grow carrots","Cast and collect","Bag, shop, craft","Catch a fish","Your fish collection","Make decorations","Remember three icons"};
+const char* ROOT_HINTS[]={"Feed, pet, play, rest","Read together","Daily progress","Finish a task","Claim your rewards","Explore the world","Your discoveries","Decorate the burrow","How is your bunny?","Screen and presence","Open the web app","Preview the rabbit","One button, 3 gestures","Grow carrots","Cast and collect","Bag, shop, craft","Catch a fish","Your fish collection","Make decorations","Remember three icons","Tune feedback"};
 const char* CLIP_NAMES[]={"Breathing","Blink","Ear twitch","Sniffing","Curious","Happy","Hop","Settling down","Sleeping","Waking","Eating","Grooming","Reading","Gardening","Stretching","Yawning","Waving","Playful binky","Loafing","Looking around","Surprised","Shy","Tiny sneeze","Ear shake","Digging","Dancing","Listening","Tail wiggle","Peekaboo","Cozy flop","Double blink","Left ear perk","Right ear perk","Dreaming","Drowsy","Nuzzling","Tiny hop","Happy sway","Watching the window","Looking back","Snack break","Paw washing","Alert loaf","Turning a page","Watering pause","Cuddle rest","Sleepy loaf","Sleepy sigh","Tucking paws","Slow rise"};
 static_assert(sizeof(CLIP_NAMES)/sizeof(CLIP_NAMES[0])==uint8_t(Clip::Count),"clip names");
 unsigned listCount(Page page){return checklistCount(work,page==Page::Habits);}
@@ -437,7 +515,7 @@ void toast(const char* text,uint32_t now){snprintf(toastText,sizeof(toastText),"
 unsigned menuCount(Page page){
     unsigned n=0;if(groupItems(page,n))return n;
     switch(page){case Page::Root:return 4;case Page::Care:return 4;case Page::Focus:return work.focusDeadline||work.focusPaused?2:5;
-    case Page::Habits:case Page::Tasks:return listCount(page);case Page::Quests:return 2;case Page::World:return adventure.active()?1:LOCATIONS;case Page::Bag:return ITEMS;case Page::Shop:return 3;case Page::Settings:return 3;case Page::Stats:return 1;case Page::Network:return 2;case Page::Studio:return uint8_t(Clip::Count);case Page::Help:return 3;case Page::Confirm:return 2;case Page::Garden:return 4;case Page::Craft:return RECIPES;case Page::Fishing:return 1;case Page::Aquarium:return 1;case Page::Games:return adventure.gamePhase==2?4:1;default:return 1;}
+    case Page::Habits:case Page::Tasks:return listCount(page);case Page::Quests:return 2;case Page::World:return adventure.active()?1:LOCATIONS;case Page::Bag:return ITEMS;case Page::Shop:return 3;case Page::Settings:return 4;case Page::Haptics:return 4;case Page::Stats:return 1;case Page::Network:return 2;case Page::Studio:return uint8_t(Clip::Count);case Page::Help:return 3;case Page::Confirm:return 2;case Page::Garden:return 4;case Page::Craft:return RECIPES;case Page::Fishing:return 1;case Page::Aquarium:return 1;case Page::Games:return adventure.gamePhase==2?4:1;default:return 1;}
 }
 const char* pageName(Page page){for(unsigned i=0;i<4;i++)if(LAUNCH[i]==page)return LAUNCH_NAMES[i];for(unsigned i=0;i<sizeof(ROOT_PAGES)/sizeof(ROOT_PAGES[0]);i++)if(ROOT_PAGES[i]==page)return ROOT_NAMES[i];return page==Page::Root?"PocketPal":page==Page::Confirm?"Are you sure?":"PocketPal";}
 MenuCard card(Page page,unsigned i){
@@ -452,7 +530,8 @@ MenuCard card(Page page,unsigned i){
     case Page::World:c.icon=5;if(adventure.active()){snprintf(c.title,sizeof(c.title),"%s",locationName(adventure.destination));if(adventure.ready(utcNow()))snprintf(c.detail,sizeof(c.detail),"2x collect loot!");else snprintf(c.detail,sizeof(c.detail),"Exploring... %lu min",(unsigned long)(utcNow()?(adventure.deadline-utcNow()+59)/60:0));}else{snprintf(c.title,sizeof(c.title),"%s",locationName(i));snprintf(c.detail,sizeof(c.detail),"%lu min / +%lu coins",(unsigned long)tripMinutes(i),(unsigned long)tripCoins(i));}break;
     case Page::Bag:c.icon=6;snprintf(c.title,sizeof(c.title),"%s",itemName(i));snprintf(c.detail,sizeof(c.detail),"%u collected",unsigned(adventure.items[i]));break;
     case Page::Shop:c.icon=7;snprintf(c.title,sizeof(c.title),"%s",SHOP_NAMES[i]);if(work.owned&(1<<i))snprintf(c.detail,sizeof(c.detail),"%s",work.equipped&(1<<i)?"Placed - 2x remove":"Owned - 2x place");else snprintf(c.detail,sizeof(c.detail),"%lu coins (have %lu)",(unsigned long)shopPrice(i),(unsigned long)pet.coins);break;
-    case Page::Settings:c.icon=9;if(i==0){snprintf(c.title,sizeof(c.title),"Brightness");snprintf(c.detail,sizeof(c.detail),"%s - 2x cycle",adventure.brightness==30?"Dim":adventure.brightness==90?"Normal":"Bright");}else{snprintf(c.title,sizeof(c.title),"%s",i==1?"I'm home":"I'm away");snprintf(c.detail,sizeof(c.detail),"Presence: %s",presence);}break;
+    case Page::Haptics:c.icon=9;snprintf(c.title,sizeof(c.title),"%s",i==0?"Haptics":i==1?"Intensity":i==2?"Profile":"Test knock");if(i==0)snprintf(c.detail,sizeof(c.detail),"%s",hapticSettings.enabled?"On - 2x off":"Off - 2x on");else if(i==1)snprintf(c.detail,sizeof(c.detail),"%u%% - 2x cycle",unsigned(hapticSettings.intensity));else if(i==2)snprintf(c.detail,sizeof(c.detail),"%s",hapticSettings.profile==0?"Soft":hapticSettings.profile==1?"Balanced":"Expressive");else snprintf(c.detail,sizeof(c.detail),"2x preview");break;
+    case Page::Settings:c.icon=9;if(i==3){snprintf(c.title,sizeof(c.title),"Haptics");snprintf(c.detail,sizeof(c.detail),"Feedback settings");}else if(i==0){snprintf(c.title,sizeof(c.title),"Brightness");snprintf(c.detail,sizeof(c.detail),"%s - 2x cycle",adventure.brightness==30?"Dim":adventure.brightness==90?"Normal":"Bright");}else{snprintf(c.title,sizeof(c.title),"%s",i==1?"I'm home":"I'm away");snprintf(c.detail,sizeof(c.detail),"Presence: %s",presence);}break;
     case Page::Stats:{const char* names[]={"Happiness","Energy","Fullness","Friendship"};unsigned values[]={pet.happiness,pet.energy,pet.fullness,pet.bond};c.icon=8;snprintf(c.title,sizeof(c.title),"%s",names[i]);snprintf(c.detail,sizeof(c.detail),"%u / 100",values[i]);break;}
     case Page::Network:c.icon=10;snprintf(c.title,sizeof(c.title),"%s",i?"Web login":"Web address");if(i)snprintf(c.detail,sizeof(c.detail),"sahoor / 1209");else snprintf(c.detail,sizeof(c.detail),"%s",WiFi.localIP().toString().c_str());break;
     case Page::Studio:c.icon=11;snprintf(c.title,sizeof(c.title),"%s",CLIP_NAMES[i]);snprintf(c.detail,sizeof(c.detail),"%s",work.focusDeadline?"Pause focus first":"2x preview on OLED");break;
@@ -702,29 +781,33 @@ void executeMenu(Page page,unsigned i,uint32_t now,bool confirmed=false){
     if(page==Page::Habits||page==Page::Tasks){i=listSlot(page,i);if(i==WORK_SLOTS)return;}
     const uint32_t before=work.revision,coins=pet.coins,xp=pet.xp,day=localDay();bool ok=false;
     uint32_t oldProgress=page==Page::Habits?work.habits[i].progress:0;
-    if(page==Page::Root){nav.push(LAUNCH[i],now);return;}
-    unsigned groupSize=0;const Page* children=groupItems(page,groupSize);if(children&&i<groupSize){Page dest=children[i];nav.push(dest,now,dest==Page::Focus&&!work.focusDeadline&&!work.focusPaused?2:0);return;}
+    if(page==Page::Root){nav.push(LAUNCH[i],now);feedback(Effect::Click);return;}
+    unsigned groupSize=0;const Page* children=groupItems(page,groupSize);if(children&&i<groupSize){Page dest=children[i];nav.push(dest,now,dest==Page::Focus&&!work.focusDeadline&&!work.focusPaused?2:0);feedback(Effect::Click);return;}
     if(page==Page::Care){static const Action a[]={Action::Feed,Action::Pet,Action::Play,Action::Rest};if(applyAction(a[i],now))nav.enter(Page::Home,now);else toast("Give bunny a moment",now);return;}
-    if(page==Page::Stats||page==Page::Aquarium){nav.back(now);return;}
-    if(page==Page::Help||page==Page::Bag||page==Page::Network){toast("Tap next / hold back",now);return;}
-    if(page==Page::Studio){if(work.focusDeadline){toast("Pause focus first",now);return;}life.preview(Clip(i),now);nav.enter(Page::Home,now);return;}
-    if(!prefsOK){toast("Storage unavailable",now);return;}
-    if(!confirmed&&((page==Page::Shop&&!(work.owned&(1<<i)))||(page==Page::Focus&&(work.focusDeadline||work.focusPaused)&&i==1)||(page==Page::World&&!adventure.active())||(page==Page::Craft&&!(adventure.crafted&(1u<<i))&&adventure.canCraft(i)))){confirmPage=page;confirmIndex=uint8_t(i);confirmRevision=work.revision;nav.confirm(now);return;}
+    if(page==Page::Stats||page==Page::Aquarium){nav.back(now);feedback(Effect::Soft);return;}
+    if(page==Page::Help||page==Page::Bag||page==Page::Network){toast("Tap next / hold back",now);feedback(Effect::Soft);return;}
+    if(page==Page::Studio){if(work.focusDeadline){toast("Pause focus first",now);feedback(Effect::Error);return;}life.preview(Clip(i),now);nav.enter(Page::Home,now);feedback(Effect::Click);return;}
+    if(page==Page::Settings&&i==3){nav.push(Page::Haptics,now);feedback(Effect::Click);return;}
+    if(page==Page::Haptics){if(i==3){feedback(Effect::Knock,FeedbackSource::Preview);return;}HapticSettings s=hapticSettings;if(i==0)s.enabled=!s.enabled;else if(i==1)s.intensity=s.intensity>=100?25:s.intensity<50?50:s.intensity<75?75:100;else s.profile=(s.profile+1)%3;if(!s.enabled){hapticSettings=s;hapticApply();}if(saveHapticSettings(s)){hapticSettings=s;hapticApply();toast("Haptics saved",now);}else toast("Save failed",now);return;}
+    if(!prefsOK){toast("Storage unavailable",now);feedback(Effect::Error);return;}
+    if(!confirmed&&((page==Page::Shop&&!(work.owned&(1<<i)))||(page==Page::Focus&&(work.focusDeadline||work.focusPaused)&&i==1)||(page==Page::World&&!adventure.active())||(page==Page::Craft&&!(adventure.crafted&(1u<<i))&&adventure.canCraft(i)))){confirmPage=page;confirmIndex=uint8_t(i);confirmRevision=work.revision;nav.confirm(now);feedback(Effect::Click);return;}
+    const char* op="setting";
     switch(page){
-    case Page::Focus:if(work.focusDeadline||work.focusPaused){if(i==1)ok=work.cancelFocus();else ok=work.focusDeadline?work.pauseFocus(utcNow()):work.resumeFocus(utcNow(),day);}else if(i<5&&!confirmed)ok=work.startFocus(utcNow(),day,FOCUS_PRESETS[i]);break;
-    case Page::Habits:if(i<WORK_SLOTS){const Habit& h=work.habits[i];if(h.title[0]&&h.progress<h.target)ok=work.progressHabit(i,h.progress+1,day,pet);else if(checklistState(work,true,i)==CheckState::Done){toast("Already complete",now);return;}}break;
-    case Page::Tasks:if(i<WORK_SLOTS)ok=work.finishTask(i,day,pet);break;
-    case Page::Quests:ok=i?work.claimWeekly(day,pet):work.claim(day,pet);break;
-    case Page::World:if(adventure.active()){ok=work.today(day)&&adventure.collect(utcNow(),pet);}else if(confirmed)ok=work.today(day)&&adventure.start(i,utcNow(),esp_random());if(ok)work.changed();break;
-    case Page::Garden:if(i==3)ok=worldAction("carrotFeed",0,day);else if(!adventure.plots[i].deadline)ok=worldAction("plant",i,day);else if(utcNow()&&utcNow()>=adventure.plots[i].deadline)ok=worldAction("harvest",i,day);else ok=worldAction("water",i,day);break;
-    case Page::Craft:ok=adventure.crafted&(1u<<i)?worldAction("craftToggle",i,day):confirmed&&worldAction("craft",i,day);break;
-    case Page::Fishing:ok=worldAction(adventure.fishingDeadline?"reel":"cast",0,day);break;
-    case Page::Games:if(adventure.gamePhase==1)ok=worldAction("gameRecall",0,day);else if(adventure.gamePhase==2)ok=worldAction(i==3?"gameReset":"gameGuess",i,day);else ok=worldAction("gameStart",0,day);if(ok)nav.index=0;break;
-    case Page::Shop:ok=work.owned&(1<<i)?work.equip(i,!(work.equipped&(1<<i))):confirmed&&work.buy(i,pet);break;
-    case Page::Settings:if(i==0){adventure.brightness=adventure.brightness==30?90:adventure.brightness==90?180:30;display.setContrast(adventure.brightness);work.changed();ok=true;}else{presence=i==1?"Home":"Away";presenceAt=millis();if(i==1)life.greet(now);toast("Presence updated",now);return;}break;
+    case Page::Focus:op=(work.focusDeadline||work.focusPaused)?(i==1?"focusCancel":work.focusDeadline?"focusPause":"focusResume"):"focusStart";if(work.focusDeadline||work.focusPaused){if(i==1)ok=work.cancelFocus();else ok=work.focusDeadline?work.pauseFocus(utcNow()):work.resumeFocus(utcNow(),day);}else if(i<5&&!confirmed)ok=work.startFocus(utcNow(),day,FOCUS_PRESETS[i]);break;
+    case Page::Habits:op="habitProgress";if(i<WORK_SLOTS){const Habit& h=work.habits[i];if(h.title[0]&&h.progress<h.target)ok=work.progressHabit(i,h.progress+1,day,pet);else if(checklistState(work,true,i)==CheckState::Done){toast("Already complete",now);feedback(Effect::Soft);return;}}break;
+    case Page::Tasks:op="taskFinish";if(i<WORK_SLOTS)ok=work.finishTask(i,day,pet);break;
+    case Page::Quests:op=i?"weeklyClaim":"questClaim";ok=i?work.claimWeekly(day,pet):work.claim(day,pet);break;
+    case Page::World:op=adventure.active()?"tripCollect":"tripStart";if(adventure.active()){ok=work.today(day)&&adventure.collect(utcNow(),pet);}else if(confirmed)ok=work.today(day)&&adventure.start(i,utcNow(),esp_random());if(ok)work.changed();break;
+    case Page::Garden:op=i==3?"carrotFeed":!adventure.plots[i].deadline?"plant":utcNow()&&utcNow()>=adventure.plots[i].deadline?"harvest":"water";ok=worldAction(op,i,day);break;
+    case Page::Craft:op=adventure.crafted&(1u<<i)?"craftToggle":"craft";ok=adventure.crafted&(1u<<i)?worldAction("craftToggle",i,day):confirmed&&worldAction("craft",i,day);break;
+    case Page::Fishing:op=adventure.fishingDeadline?"reel":"cast";ok=worldAction(op,0,day);break;
+    case Page::Games:op=adventure.gamePhase==1?"gameRecall":adventure.gamePhase==2?(i==3?"gameReset":"gameGuess"):"gameStart";if(adventure.gamePhase==1)ok=worldAction("gameRecall",0,day);else if(adventure.gamePhase==2)ok=worldAction(i==3?"gameReset":"gameGuess",i,day);else ok=worldAction("gameStart",0,day);if(ok)nav.index=0;break;
+    case Page::Shop:op=work.owned&(1<<i)?"equip":"buy";ok=work.owned&(1<<i)?work.equip(i,!(work.equipped&(1<<i))):confirmed&&work.buy(i,pet);break;
+    case Page::Settings:if(i==0){adventure.brightness=adventure.brightness==30?90:adventure.brightness==90?180:30;display.setContrast(adventure.brightness);work.changed();ok=true;}else{presence=i==1?"Home":"Away";presenceAt=millis();if(i==1)life.greet(now);toast("Presence updated",now);feedback(i==1?Effect::Heartbeat:Effect::Soft);return;}break;
     default:break;
     }
     persistMenu(ok,before,coins,now);
+    actionFeedback(op,i,ok,work.revision!=before,!saveFault,FeedbackSource::Button);
     if(ok&&before!=work.revision&&(page==Page::Habits||page==Page::Tasks)){
         workFeedback.page=page;workFeedback.slot=i;workFeedback.at=millis();
         workFeedback.from=oldProgress;workFeedback.to=page==Page::Habits?work.habits[i].progress:1;
@@ -739,20 +822,28 @@ void executeMenu(Page page,unsigned i,uint32_t now,bool confirmed=false){
 }
 void navigate(Gesture g,uint32_t now){
     nav.lastInput=now;toastText[0]=0;
-    if(nav.page==Page::Home){if(g==Gesture::Tap)applyAction(Action::Pet,now);else if(g==Gesture::Hold)nav.push(Page::Focus,now,work.focusDeadline||work.focusPaused?0:2);else nav.push(Page::Root,now);return;}
-    if(g==Gesture::Hold){nav.back(now);return;}
+    if(nav.page==Page::Home){if(g==Gesture::Tap)applyAction(Action::Pet,now);else if(g==Gesture::Hold){nav.push(Page::Focus,now,work.focusDeadline||work.focusPaused?0:2);feedback(Effect::Knock);}else{nav.push(Page::Root,now);feedback(Effect::Click);}return;}
+    if(g==Gesture::Hold){nav.back(now);feedback(nav.page==Page::Home?Effect::Soft:Effect::Knock);return;}
     unsigned count=menuCount(nav.page);if(nav.index>=count)nav.index=0;
-    if(!count)return;
-    if(g==Gesture::Tap){nav.next(count,now);return;}
+    if(!count){feedback(Effect::Soft);return;}
+    if(g==Gesture::Tap){bool wrap=nav.index+1==count;nav.next(count,now);if(!hapticSettings.instant)feedback(count==1?Effect::Soft:wrap?Effect::Munch:Effect::Tick);return;}
     if(g!=Gesture::Double)return;
-    if(nav.page==Page::Confirm){if(shownPage!=nav.page||shownIndex!=nav.index){return;}bool yes=nav.index==1;nav.back(now);if(yes){if(confirmRevision!=work.revision){toast("Changed - try again",now);return;}executeMenu(confirmPage,confirmIndex,now,true);}return;}
-    if(shownPage!=nav.page||shownIndex!=nav.index||shownRevision!=work.revision){toast("Updated - select again",now);return;}
+    if(nav.page==Page::Confirm){if(shownPage!=nav.page||shownIndex!=nav.index){return;}bool yes=nav.index==1;nav.back(now);if(!yes)feedback(Effect::Soft);if(yes){if(confirmRevision!=work.revision){toast("Changed - try again",now);feedback(Effect::Error);return;}executeMenu(confirmPage,confirmIndex,now,true);}return;}
+    if(shownPage!=nav.page||shownIndex!=nav.index||shownRevision!=work.revision){toast("Updated - select again",now);feedback(Effect::Error);return;}
     executeMenu(nav.page,nav.index,now);
 }
 
+void sendHaptics(){
+    const auto& s=hapticSettings;char b[350];snprintf(b,sizeof(b),"{\"ready\":%s,\"enabled\":%s,\"web\":%s,\"ambient\":%s,\"quiet\":%s,\"instant\":%s,\"intensity\":%u,\"profile\":%u,\"kick\":%u,\"center\":%u,\"amplitude\":%u}",hapticReady?"true":"false",s.enabled?"true":"false",s.web?"true":"false",s.ambient?"true":"false",s.quiet?"true":"false",s.instant?"true":"false",unsigned(s.intensity),unsigned(s.profile),unsigned(s.kick),unsigned(s.center),unsigned(s.amplitude));server.sendHeader("Cache-Control","no-store");server.send(200,"application/json",b);
+}
 void routes(){
     const char* headers[]={"X-PocketPal"};server.collectHeaders(headers,1);
     server.on("/",HTTP_GET,[]{if(auth()){server.sendHeader("Cache-Control","no-store");server.send_P(200,"text/html; charset=utf-8",PORTAL);}});
+    server.on("/api/haptics",HTTP_GET,[]{if(auth())sendHaptics();});
+    server.on("/api/haptics",HTTP_POST,[]{if(!auth(true))return;uint32_t e=0,w=0,a=0,q=0,i=0,p=0,k=0,c=0,amp=0,instant=0;
+        if(!numberArg("enabled",e)||e>1||!numberArg("web",w)||w>1||!numberArg("ambient",a)||a>1||!numberArg("quiet",q)||q>1||!numberArg("instant",instant)||instant>1||!numberArg("intensity",i)||i<10||i>100||!numberArg("profile",p)||p>2||!numberArg("kick",k)||(k!=20&&k!=40&&k!=60)||!numberArg("center",c)||c<1400||c>1600||!numberArg("amplitude",amp)||amp<50||amp>400){server.send(400,"application/json","{\"error\":\"invalid calibration\"}");return;}
+        HapticSettings s;s.enabled=e;s.web=w;s.ambient=a;s.quiet=q;s.instant=instant;s.intensity=i;s.profile=p;s.kick=k;s.center=c;s.amplitude=amp;if(!s.enabled){hapticSettings=s;hapticApply();}if(!saveHapticSettings(s)){server.send(503,"application/json","{\"error\":\"settings save failed\"}");return;}hapticSettings=s;hapticApply();sendHaptics();});
+    server.on("/api/haptic-preview",HTTP_POST,[]{if(!auth(true))return;uint32_t i=0;if(!numberArg("effect",i)||!i||i>=unsigned(Effect::Count)||!hapticReady||!hapticSettings.enabled||work.focusDeadline){server.send(400,"application/json","{\"error\":\"preview unavailable\"}");return;}feedback(Effect(i),FeedbackSource::Preview);sendHaptics();});
     server.on("/api/state",HTTP_GET,[]{if(auth())sendState();});
     server.on("/api/productivity",HTTP_GET,[]{if(auth())sendWork();});
     server.on("/api/productivity",HTTP_POST,mutateWork);
@@ -763,15 +854,15 @@ void routes(){
         for(unsigned i=0;i<clip.count;i++)body+=SPRITES[clip.steps[i].frame];
         server.sendHeader("Cache-Control","no-store");server.send(200,"text/plain",body);
     });
-    server.on("/api/preview",HTTP_POST,[]{if(!auth(true))return;String id=server.arg("id");if(setupMode||work.focusDeadline||id.length()>2||!id.length()||strspn(id.c_str(),"0123456789")!=id.length()||id.toInt()>=uint8_t(Clip::Count)){server.send(400,"application/json","{\"error\":\"invalid preview\"}");return;}life.preview(Clip(id.toInt()),millis());sendState();});
+    server.on("/api/preview",HTTP_POST,[]{if(!auth(true))return;String id=server.arg("id");if(setupMode||work.focusDeadline||id.length()>2||!id.length()||strspn(id.c_str(),"0123456789")!=id.length()||id.toInt()>=uint8_t(Clip::Count)){server.send(400,"application/json","{\"error\":\"invalid preview\"}");return;}life.preview(Clip(id.toInt()),millis());feedback(Effect::Click,FeedbackSource::Web);sendState();});
     server.on("/api/profile",HTTP_POST,[]{if(!auth(true))return;String n=server.arg("name"),z=server.arg("offset");char* tail=nullptr;long offset=strtol(z.c_str(),&tail,10);
         if(!Pet::validName(n.c_str())||!z.length()||!tail||*tail||offset< -720||offset>840){server.send(400,"application/json","{\"error\":\"invalid name or timezone\"}");return;}
         Pet old=pet;memset(pet.name,0,sizeof(pet.name));memcpy(pet.name,n.c_str(),n.length());pet.utcOffset=int16_t(offset);pet.zoneSet=true;
-        if(!samePet(old,pet))dirty=true;if(dirty)savePet("profile");sendState();
+        if(!samePet(old,pet))dirty=true;bool saved=!dirty||savePet("profile");feedback(saved?Effect::Click:Effect::Error,FeedbackSource::Web);sendState();
     });
-    server.on("/api/presence",HTTP_POST,[]{if(!auth(true))return;String v=server.arg("state");if(v=="home"){presence="Home";life.greet(millis());}else if(v=="away")presence="Away";else if(v=="unknown")presence="Unknown";else{server.send(400,"application/json","{\"error\":\"invalid presence\"}");return;}presenceAt=millis();sendState();});
-    server.on("/api/action",HTTP_POST,[]{if(!auth(true))return;String a=server.arg("action");Action action;if(a=="feed")action=Action::Feed;else if(a=="pet")action=Action::Pet;else if(a=="play")action=Action::Play;else if(a=="rest")action=Action::Rest;else{server.send(400,"application/json","{\"error\":\"unknown action\"}");return;}uint32_t now=millis();if(!applyAction(action,now)){server.send(429,"application/json","{\"error\":\"slow down\"}");return;}sendState();});
-    server.on("/api/wifi",HTTP_POST,[]{if(!auth(true))return;if(!prefsOK){server.send(503,"application/json","{\"error\":\"storage unavailable\"}");return;}String s=server.arg("ssid"),p=server.arg("password");if(s.length()<1||s.length()>32||p.length()>63||(p.length()>0&&p.length()<8)){server.send(400,"application/json","{\"error\":\"invalid wifi\"}");return;}if(prefs.putString("wifi-pass",p)!=p.length()||prefs.putString("ssid",s)!=s.length()){server.send(500,"application/json","{\"error\":\"save failed\"}");return;}if(dirty&&!savePet("wifi-restart")){server.send(503,"application/json","{\"error\":\"pet save failed; retry\"}");return;}server.send(200,"application/json","{\"ok\":true}");restarting=true;restartAt=millis();});
+    server.on("/api/presence",HTTP_POST,[]{if(!auth(true))return;String v=server.arg("state");if(v=="home"){presence="Home";life.greet(millis());}else if(v=="away")presence="Away";else if(v=="unknown")presence="Unknown";else{server.send(400,"application/json","{\"error\":\"invalid presence\"}");return;}presenceAt=millis();feedback(v=="home"?Effect::Heartbeat:Effect::Soft,FeedbackSource::Web);sendState();});
+    server.on("/api/action",HTTP_POST,[]{if(!auth(true))return;String a=server.arg("action");Action action;if(a=="feed")action=Action::Feed;else if(a=="pet")action=Action::Pet;else if(a=="play")action=Action::Play;else if(a=="rest")action=Action::Rest;else{server.send(400,"application/json","{\"error\":\"unknown action\"}");return;}uint32_t now=millis();if(!applyAction(action,now,FeedbackSource::Web)){server.send(429,"application/json","{\"error\":\"slow down\"}");return;}sendState();});
+    server.on("/api/wifi",HTTP_POST,[]{if(!auth(true))return;if(!prefsOK){server.send(503,"application/json","{\"error\":\"storage unavailable\"}");return;}String s=server.arg("ssid"),p=server.arg("password");if(s.length()<1||s.length()>32||p.length()>63||(p.length()>0&&p.length()<8)){server.send(400,"application/json","{\"error\":\"invalid wifi\"}");return;}if(prefs.putString("wifi-pass",p)!=p.length()||prefs.putString("ssid",s)!=s.length()){server.send(500,"application/json","{\"error\":\"save failed\"}");return;}if(dirty&&!savePet("wifi-restart")){server.send(503,"application/json","{\"error\":\"pet save failed; retry\"}");return;}feedback(Effect::Click,FeedbackSource::Web);server.send(200,"application/json","{\"ok\":true}");restarting=true;restartAt=millis();});
     server.onNotFound([]{server.send(404,"text/plain","Not found");});server.begin();
 }
 // Start a visible, password-protected recovery AP. Never report success until the driver does.
@@ -801,7 +892,7 @@ void setup(){
     pinMode(POCKETPAL_FSR_RETURN,OUTPUT_OPEN_DRAIN);digitalWrite(POCKETPAL_FSR_RETURN,LOW);
     Serial.printf("\n[PocketPal] Boot; reset reason=%d, free heap=%lu\n",int(esp_reset_reason()),(unsigned long)ESP.getFreeHeap());
     Serial.println("[boot] Initializing OLED");display.setBusClock(POCKETPAL_I2C_HZ);display.begin();display.setContrast(90);
-    Serial.println("[boot] Opening preferences");prefsOK=prefs.begin("pocketpal",false);if(prefsOK){loadPet();apPassword=prefs.getString("admin","");ssid=prefs.getString("ssid","");wifiPass=prefs.getString("wifi-pass","");}
+    Serial.println("[boot] Opening preferences");prefsOK=prefs.begin("pocketpal",false);if(prefsOK){loadPet();loadHapticSettings();apPassword=prefs.getString("admin","");ssid=prefs.getString("ssid","");wifiPass=prefs.getString("wifi-pass","");}
     else {saveFault=true;Serial.println("[boot] Preferences unavailable; setup will not persist");}
     display.setContrast(adventure.brightness);
     if(apPassword.length()!=16){char b[17];snprintf(b,sizeof(b),"%08lx%08lx",(unsigned long)esp_random(),(unsigned long)esp_random());apPassword=b;if(prefsOK)prefs.putString("admin",apPassword);}
@@ -813,7 +904,8 @@ void setup(){
     }
     if(WiFi.status()!=WL_CONNECTED){Serial.printf("[wifi] No station connection; status=%d\n",int(WiFi.status()));startSetupAP();}
     else{MDNS.begin("pocketpal");MDNS.addService("http","tcp",80);Serial.printf("[wifi] Home Wi-Fi connected: %s (setup AP off)\n",WiFi.localIP().toString().c_str());}
-    life.begin(millis(),esp_random());life.setFocus(work.focusDeadline!=0,millis());routes();lastMinute=lastSave=lastRetry=millis();render();nextFrameUs=micros()+POCKETPAL_FRAME_US;
+    if(esp_reset_reason()==ESP_RST_BROWNOUT){hapticSettings.enabled=false;Serial.println("[haptic] disabled after brownout");}
+    hapticBegin();life.begin(millis(),esp_random());life.setFocus(work.focusDeadline!=0,millis());routes();lastMinute=lastSave=lastRetry=millis();render();nextFrameUs=micros()+POCKETPAL_FRAME_US;
 }
 void loop(){
     server.handleClient();uint32_t now=millis();pollFSR(now);now=millis();
