@@ -95,21 +95,21 @@ bool savePet(const char* reason);
 HapticSettings hapticSettings;
 struct HapticRequest {Effect effect;uint32_t at;};
 QueueHandle_t hapticEvents=nullptr,hapticConfig=nullptr;
-bool hapticReady=false;
+bool hapticReady=false;bool hapticCalibrated=false;
 uint32_t feedbackAt=0,feedbackSerial=0;
 Effect feedbackEffect=Effect::Silent;
 char feedbackText[32]={};
 void hapticTask(void*){
     ServoDriver driver;HapticEngine engine;HapticSettings config;config.enabled=false;engine.configure(config,driver);
     for(;;){
-        if(xQueueReceive(hapticConfig,&config,0)==pdTRUE){engine.configure(config,driver);xQueueReset(hapticEvents);}
+        if(xQueueReceive(hapticConfig,&config,0)==pdTRUE){engine.configure(config,driver);}
         const uint32_t now=millis();engine.tick(now,driver);
         HapticRequest r;while(xQueueReceive(hapticEvents,&r,0)==pdTRUE)if(uint32_t(now-r.at)<250)engine.request(r.effect,now,driver);
         engine.idle(now,driver);vTaskDelay(pdMS_TO_TICKS(5)>0?pdMS_TO_TICKS(5):1);
     }
 }
 void hapticApply(){
-    if(hapticReady)xQueueOverwrite(hapticConfig,&hapticSettings);
+    if(hapticReady){xQueueReset(hapticEvents);xQueueOverwrite(hapticConfig,&hapticSettings);}
 }
 void hapticBegin(){
     pinMode(POCKETPAL_SERVO_PIN,OUTPUT);digitalWrite(POCKETPAL_SERVO_PIN,LOW);
@@ -120,18 +120,18 @@ void hapticBegin(){
 void loadHapticSettings(){
     uint8_t b[16]={};if(!prefsOK||prefs.getBytesLength("haptic-v1")!=sizeof(b)||prefs.getBytes("haptic-v1",b,sizeof(b))!=sizeof(b)||read32(b+12)!=saveCRC(b,12))return;
     HapticSettings s;s.enabled=b[0]&1;s.web=b[0]&2;s.ambient=b[0]&4;s.quiet=b[0]&8;s.instant=b[0]&16;s.intensity=b[1];s.profile=b[2];s.kick=b[3];s.center=get16(b+4);s.amplitude=get16(b+6);
-    if(s.valid())hapticSettings=s;
+    if(s.valid()){hapticSettings=s;hapticCalibrated=true;}
 }
 bool saveHapticSettings(const HapticSettings& s){
     if(!prefsOK||!s.valid())return false;
     uint8_t b[16]={},check[16];b[0]=(s.enabled?1:0)|(s.web?2:0)|(s.ambient?4:0)|(s.quiet?8:0)|(s.instant?16:0);b[1]=s.intensity;b[2]=s.profile;b[3]=s.kick;put16(b+4,s.center);put16(b+6,s.amplitude);write32(b+12,saveCRC(b,12));
     return prefs.putBytes("haptic-v1",b,sizeof(b))==sizeof(b)&&prefs.getBytes("haptic-v1",check,sizeof(check))==sizeof(check)&&memcmp(b,check,sizeof(b))==0;
 }
-void feedback(Effect e,FeedbackSource src=FeedbackSource::Button,const char* label=nullptr){
-    if(e==Effect::Silent)return;
+bool feedback(Effect e,FeedbackSource src=FeedbackSource::Button,const char* label=nullptr){
+    if(e==Effect::Silent)return false;
     if(label){feedbackAt=millis();feedbackEffect=e;++feedbackSerial;snprintf(feedbackText,sizeof(feedbackText),"%s",label);}
-    if(!hapticReady||!feedbackAllowed(hapticSettings,src,nightTime()||localHour()<0,work.focusDeadline!=0,e))return;
-    HapticRequest r{e,millis()};xQueueSend(hapticEvents,&r,0);
+    if(!hapticReady||!feedbackAllowed(hapticSettings,src,nightTime()||localHour()<0,work.focusDeadline!=0,e))return false;
+    HapticRequest r{e,millis()};return xQueueSend(hapticEvents,&r,0)==pdTRUE;
 }
 
 void buildWifiQR(){
@@ -346,7 +346,7 @@ void render(){
     else if(setupMode){display.drawStr(0,7,"JOIN WI-FI:");display.drawStr(0,17,apName.c_str());display.drawStr(0,28,"Wi-Fi password:");display.drawStr(0,38,apPassword.c_str());display.drawStr(0,49,"Open 192.168.4.1");display.drawStr(0,60,"Web: sahoor / 1209");}
     else if(nav.page!=Page::Home){drawNavigation(now);}
     else {drawHabitat(now);
-        if(!work.focusDeadline&&feedbackText[0]&&uint32_t(now-feedbackAt)<1800){display.setDrawColor(1);display.drawBox(0,55,128,9);display.setDrawColor(0);display.drawStr(2,63,feedbackText);display.setDrawColor(1);}
+        if(!work.focusDeadline&&feedbackText[0]&&uint32_t(now-feedbackAt)<1800){display.setDrawColor(1);display.drawBox(0,55,128,9);display.setDrawColor(0);char label[26];snprintf(label,sizeof(label),"%.24s",feedbackText);display.drawStr(2,63,label);display.setDrawColor(1);unsigned w=uiEase(now-feedbackAt,180,128);display.drawHLine(0,54,w);}
         if(fsr.pressing()){unsigned w=unsigned(fsr.holdElapsed(now)*128/GestureInput::HoldTime);display.drawHLine(0,8,w>128?128:w);}
     }
     flushDisplay();
@@ -356,8 +356,8 @@ bool auth(bool mutation=false){
     if(mutation&&server.header("X-PocketPal")!="1"){server.send(403,"application/json","{\"error\":\"header required\"}");return false;}return true;
 }
 void sendState(){
-    char json[900];uint32_t now=millis();
-    snprintf(json,sizeof(json),"{\"happiness\":%u,\"energy\":%u,\"fullness\":%u,\"bond\":%u,\"mood\":\"%s\",\"ageMinutes\":%lu,\"saveStatus\":\"%s\",\"saveGeneration\":%lu,\"name\":\"%s\",\"xp\":%lu,\"stage\":\"%s\",\"personality\":\"%s\",\"activity\":\"%s\",\"clip\":%u,\"animationSerial\":%lu,\"phaseMs\":%lu,\"frame\":%u,\"x\":%d,\"from\":%d,\"to\":%d,\"lift\":%d,\"flip\":%s,\"night\":%s,\"hour\":%d,\"zoneSet\":%s,\"presence\":\"%s\"}",unsigned(pet.happiness),unsigned(pet.energy),unsigned(pet.fullness),unsigned(pet.bond),moodName(pet.mood()),(unsigned long)pet.ageMinutes,(!prefsOK||saveFault)?"error":dirty?"pending":"saved",(unsigned long)saveGeneration,pet.name,(unsigned long)pet.xp,growthStage(pet),personality(pet),activityName(life.activity()),unsigned(life.animation()),(unsigned long)life.animationSerial(),(unsigned long)life.phase(now),unsigned(life.frame(now)),life.position(now),life.moveFrom(),life.moveTo(),int(life.sample(now).lift),life.facingLeft()?"true":"false",nightTime()?"true":"false",localHour(),pet.zoneSet?"true":"false",presence);
+    char json[1100];uint32_t now=millis();
+    snprintf(json,sizeof(json),"{\"happiness\":%u,\"energy\":%u,\"fullness\":%u,\"bond\":%u,\"mood\":\"%s\",\"ageMinutes\":%lu,\"saveStatus\":\"%s\",\"saveGeneration\":%lu,\"name\":\"%s\",\"xp\":%lu,\"stage\":\"%s\",\"personality\":\"%s\",\"activity\":\"%s\",\"clip\":%u,\"animationSerial\":%lu,\"phaseMs\":%lu,\"frame\":%u,\"x\":%d,\"from\":%d,\"to\":%d,\"lift\":%d,\"flip\":%s,\"night\":%s,\"hour\":%d,\"zoneSet\":%s,\"presence\":\"%s\",\"feedbackSerial\":%lu,\"feedback\":\"%s\",\"feedbackEffect\":%u}",unsigned(pet.happiness),unsigned(pet.energy),unsigned(pet.fullness),unsigned(pet.bond),moodName(pet.mood()),(unsigned long)pet.ageMinutes,(!prefsOK||saveFault)?"error":dirty?"pending":"saved",(unsigned long)saveGeneration,pet.name,(unsigned long)pet.xp,growthStage(pet),personality(pet),activityName(life.activity()),unsigned(life.animation()),(unsigned long)life.animationSerial(),(unsigned long)life.phase(now),unsigned(life.frame(now)),life.position(now),life.moveFrom(),life.moveTo(),int(life.sample(now).lift),life.facingLeft()?"true":"false",nightTime()?"true":"false",localHour(),pet.zoneSet?"true":"false",presence,(unsigned long)feedbackSerial,feedbackText,unsigned(feedbackEffect));
     server.sendHeader("Cache-Control","no-store");server.send(200,"application/json",json);
 }
 void tickWork(){
@@ -521,7 +521,7 @@ const char* pageName(Page page){for(unsigned i=0;i<4;i++)if(LAUNCH[i]==page)retu
 MenuCard card(Page page,unsigned i){
     MenuCard c{};c.icon=0;
     unsigned n=0;const Page* group=groupItems(page,n);
-    if(group&&i<n){for(unsigned k=0;k<sizeof(ROOT_PAGES)/sizeof(ROOT_PAGES[0]);k++)if(ROOT_PAGES[k]==group[i]){snprintf(c.title,sizeof(c.title),"%s",ROOT_NAMES[k]);snprintf(c.detail,sizeof(c.detail),"%s",ROOT_HINTS[k]);const uint8_t icons[]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,16,7,16,16,7,14};c.icon=icons[k];return c;}}
+    if(group&&i<n){for(unsigned k=0;k<sizeof(ROOT_PAGES)/sizeof(ROOT_PAGES[0]);k++)if(ROOT_PAGES[k]==group[i]){snprintf(c.title,sizeof(c.title),"%s",ROOT_NAMES[k]);snprintf(c.detail,sizeof(c.detail),"%s",ROOT_HINTS[k]);const uint8_t icons[]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,16,7,16,16,7,14,9};c.icon=icons[k];return c;}}
     switch(page){
     case Page::Root:snprintf(c.title,sizeof(c.title),"%s",LAUNCH_NAMES[i]);c.icon=uint8_t(i);break;
     case Page::Care:{const char* titles[]={"Feed","Pet","Play","Rest"};const char* hints[]={"A little snack","A little love","Let's have fun","Time to relax"};snprintf(c.title,sizeof(c.title),"%s",titles[i]);snprintf(c.detail,sizeof(c.detail),"%s",hints[i]);c.icon=0;break;}
@@ -788,7 +788,7 @@ void executeMenu(Page page,unsigned i,uint32_t now,bool confirmed=false){
     if(page==Page::Help||page==Page::Bag||page==Page::Network){toast("Tap next / hold back",now);feedback(Effect::Soft);return;}
     if(page==Page::Studio){if(work.focusDeadline){toast("Pause focus first",now);feedback(Effect::Error);return;}life.preview(Clip(i),now);nav.enter(Page::Home,now);feedback(Effect::Click);return;}
     if(page==Page::Settings&&i==3){nav.push(Page::Haptics,now);feedback(Effect::Click);return;}
-    if(page==Page::Haptics){if(i==3){feedback(Effect::Knock,FeedbackSource::Preview);return;}HapticSettings s=hapticSettings;if(i==0)s.enabled=!s.enabled;else if(i==1)s.intensity=s.intensity>=100?25:s.intensity<50?50:s.intensity<75?75:100;else s.profile=(s.profile+1)%3;if(!s.enabled){hapticSettings=s;hapticApply();}if(saveHapticSettings(s)){hapticSettings=s;hapticApply();toast("Haptics saved",now);}else toast("Save failed",now);return;}
+    if(page==Page::Haptics){if(i==3){if(!feedback(Effect::Knock,FeedbackSource::Preview))toast("Preview unavailable",now);else toast("Preview requested",now);return;}HapticSettings s=hapticSettings;if(i==0)s.enabled=!s.enabled;else if(i==1)s.intensity=s.intensity>=100?25:s.intensity<50?50:s.intensity<75?75:100;else s.profile=(s.profile+1)%3;if(!s.enabled){hapticSettings=s;hapticApply();}if(saveHapticSettings(s)){hapticSettings=s;hapticApply();toast("Haptics saved",now);}else toast("Save failed",now);return;}
     if(!prefsOK){toast("Storage unavailable",now);feedback(Effect::Error);return;}
     if(!confirmed&&((page==Page::Shop&&!(work.owned&(1<<i)))||(page==Page::Focus&&(work.focusDeadline||work.focusPaused)&&i==1)||(page==Page::World&&!adventure.active())||(page==Page::Craft&&!(adventure.crafted&(1u<<i))&&adventure.canCraft(i)))){confirmPage=page;confirmIndex=uint8_t(i);confirmRevision=work.revision;nav.confirm(now);feedback(Effect::Click);return;}
     const char* op="setting";
@@ -843,7 +843,7 @@ void routes(){
     server.on("/api/haptics",HTTP_POST,[]{if(!auth(true))return;uint32_t e=0,w=0,a=0,q=0,i=0,p=0,k=0,c=0,amp=0,instant=0;
         if(!numberArg("enabled",e)||e>1||!numberArg("web",w)||w>1||!numberArg("ambient",a)||a>1||!numberArg("quiet",q)||q>1||!numberArg("instant",instant)||instant>1||!numberArg("intensity",i)||i<10||i>100||!numberArg("profile",p)||p>2||!numberArg("kick",k)||(k!=20&&k!=40&&k!=60)||!numberArg("center",c)||c<1400||c>1600||!numberArg("amplitude",amp)||amp<50||amp>400){server.send(400,"application/json","{\"error\":\"invalid calibration\"}");return;}
         HapticSettings s;s.enabled=e;s.web=w;s.ambient=a;s.quiet=q;s.instant=instant;s.intensity=i;s.profile=p;s.kick=k;s.center=c;s.amplitude=amp;if(!s.enabled){hapticSettings=s;hapticApply();}if(!saveHapticSettings(s)){server.send(503,"application/json","{\"error\":\"settings save failed\"}");return;}hapticSettings=s;hapticApply();sendHaptics();});
-    server.on("/api/haptic-preview",HTTP_POST,[]{if(!auth(true))return;uint32_t i=0;if(!numberArg("effect",i)||!i||i>=unsigned(Effect::Count)||!hapticReady||!hapticSettings.enabled||work.focusDeadline){server.send(400,"application/json","{\"error\":\"preview unavailable\"}");return;}feedback(Effect(i),FeedbackSource::Preview);sendHaptics();});
+    server.on("/api/haptic-preview",HTTP_POST,[]{if(!auth(true))return;uint32_t i=0;if(!numberArg("effect",i)||!i||i>=unsigned(Effect::Count)||!hapticReady||!hapticSettings.enabled||work.focusDeadline){server.send(400,"application/json","{\"error\":\"preview unavailable\"}");return;}if(!feedback(Effect(i),FeedbackSource::Preview)){server.send(429,"application/json","{\"error\":\"feedback busy\"}");return;}sendHaptics();});
     server.on("/api/state",HTTP_GET,[]{if(auth())sendState();});
     server.on("/api/productivity",HTTP_GET,[]{if(auth())sendWork();});
     server.on("/api/productivity",HTTP_POST,mutateWork);
@@ -904,7 +904,7 @@ void setup(){
     }
     if(WiFi.status()!=WL_CONNECTED){Serial.printf("[wifi] No station connection; status=%d\n",int(WiFi.status()));startSetupAP();}
     else{MDNS.begin("pocketpal");MDNS.addService("http","tcp",80);Serial.printf("[wifi] Home Wi-Fi connected: %s (setup AP off)\n",WiFi.localIP().toString().c_str());}
-    if(esp_reset_reason()==ESP_RST_BROWNOUT){hapticSettings.enabled=false;Serial.println("[haptic] disabled after brownout");}
+    if(esp_reset_reason()==ESP_RST_BROWNOUT||!prefsOK){hapticSettings.enabled=false;Serial.println("[haptic] disabled after brownout");}
     hapticBegin();life.begin(millis(),esp_random());life.setFocus(work.focusDeadline!=0,millis());routes();lastMinute=lastSave=lastRetry=millis();render();nextFrameUs=micros()+POCKETPAL_FRAME_US;
 }
 void loop(){

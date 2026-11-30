@@ -61,7 +61,7 @@ public:
         if(!settings.enabled||e==Effect::Silent||e>=Effect::Count)return false;
         Pattern p=pattern(e);
         if(running){if(p.priority>active.priority&&(waiting==Effect::Silent||p.priority>pattern(waiting).priority)){waiting=e;waitingAt=now;}return false;}
-        if(initialized&&uint32_t(now-last)<90)return false;
+        if(initialized&&uint32_t(now-last)<90){if(p.priority>=4&&(waiting==Effect::Silent||p.priority>pattern(waiting).priority)){waiting=e;waitingAt=now;}return false;}
         if(!windowSet||uint32_t(now-window)>=5000){window=now;used=0;windowSet=true;}
         unsigned cost=0;for(unsigned i=0;i<p.count;i++)if(p.steps[i].scale)cost+=duration(p.steps[i]);
         if(used+cost>480)return false;used+=cost;

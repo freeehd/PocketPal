@@ -96,3 +96,7 @@ The OLED now uses a four-area launcher, contextual lists and dedicated focus/sta
 ## Homestead and little games
 
 Garden, crafting, fishing, aquarium, Clover memory and V7 save migration. See [Phase 4](docs/PHASE_4.md).
+
+## Experimental haptic feedback
+
+GPIO4 servo, shared interaction effects, physical settings and Safari Haptic Studio. See [haptic design and validation](docs/HAPTICS.md).
