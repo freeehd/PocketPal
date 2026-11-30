@@ -95,7 +95,7 @@ bool savePet(const char* reason);
 HapticSettings hapticSettings;
 struct HapticRequest {Effect effect;uint32_t at;};
 QueueHandle_t hapticEvents=nullptr,hapticConfig=nullptr;
-bool hapticReady=false;bool hapticCalibrated=false;
+bool hapticReady=false;
 uint32_t feedbackAt=0,feedbackSerial=0;
 Effect feedbackEffect=Effect::Silent;
 char feedbackText[32]={};
@@ -120,7 +120,7 @@ void hapticBegin(){
 void loadHapticSettings(){
     uint8_t b[16]={};if(!prefsOK||prefs.getBytesLength("haptic-v1")!=sizeof(b)||prefs.getBytes("haptic-v1",b,sizeof(b))!=sizeof(b)||read32(b+12)!=saveCRC(b,12))return;
     HapticSettings s;s.enabled=b[0]&1;s.web=b[0]&2;s.ambient=b[0]&4;s.quiet=b[0]&8;s.instant=b[0]&16;s.intensity=b[1];s.profile=b[2];s.kick=b[3];s.center=get16(b+4);s.amplitude=get16(b+6);
-    if(s.valid()){hapticSettings=s;hapticCalibrated=true;}
+    if(s.valid())hapticSettings=s;
 }
 bool saveHapticSettings(const HapticSettings& s){
     if(!prefsOK||!s.valid())return false;
@@ -130,7 +130,7 @@ bool saveHapticSettings(const HapticSettings& s){
 bool feedback(Effect e,FeedbackSource src=FeedbackSource::Button,const char* label=nullptr){
     if(e==Effect::Silent)return false;
     if(label){feedbackAt=millis();feedbackEffect=e;++feedbackSerial;snprintf(feedbackText,sizeof(feedbackText),"%s",label);}
-    if(!hapticReady||!feedbackAllowed(hapticSettings,src,nightTime()||localHour()<0,work.focusDeadline!=0,e))return false;
+    if(restarting||!hapticReady||!feedbackAllowed(hapticSettings,src,nightTime()||localHour()<0,work.focusDeadline!=0,e))return false;
     HapticRequest r{e,millis()};return xQueueSend(hapticEvents,&r,0)==pdTRUE;
 }
 
@@ -167,7 +167,7 @@ bool applyAction(Action action,uint32_t now,FeedbackSource source=FeedbackSource
 }
 void pollFSR(uint32_t now){
     bool was=fsr.pressing();Gesture g=fsr.update(digitalRead(POCKETPAL_FSR_SENSE)==LOW,now);
-    if(hapticSettings.instant&&!was&&fsr.pressing())feedback(Effect::Tick);
+    if(!setupMode&&hapticSettings.instant&&!was&&fsr.pressing())feedback(Effect::Tick);
     if(g==Gesture::None)return;
     if(setupMode){
         nav.enter(Page::Home,now);
@@ -346,7 +346,8 @@ void render(){
     else if(setupMode){display.drawStr(0,7,"JOIN WI-FI:");display.drawStr(0,17,apName.c_str());display.drawStr(0,28,"Wi-Fi password:");display.drawStr(0,38,apPassword.c_str());display.drawStr(0,49,"Open 192.168.4.1");display.drawStr(0,60,"Web: sahoor / 1209");}
     else if(nav.page!=Page::Home){drawNavigation(now);}
     else {drawHabitat(now);
-        if(!work.focusDeadline&&feedbackText[0]&&uint32_t(now-feedbackAt)<1800){display.setDrawColor(1);display.drawBox(0,55,128,9);display.setDrawColor(0);char label[26];snprintf(label,sizeof(label),"%.24s",feedbackText);display.drawStr(2,63,label);display.setDrawColor(1);unsigned w=uiEase(now-feedbackAt,180,128);display.drawHLine(0,54,w);}
+        if(!work.focusDeadline&&feedbackText[0]&&uint32_t(now-feedbackAt)<1800){
+            if((feedbackEffect==Effect::Celebrate||feedbackEffect==Effect::FocusDone||feedbackEffect==Effect::Knock)&&uint32_t(now-feedbackAt)<650){unsigned dt=now-feedbackAt;int spread=4+int(uiEase(dt,500,12));for(int i=0;i<3;i++){int xx=64+(i-1)*spread*2,yy=12+int((dt/90+i*3)%7);display.drawHLine(xx-1,yy,3);display.drawVLine(xx,yy-1,3);}}display.setDrawColor(1);display.drawBox(0,55,128,9);display.setDrawColor(0);char label[26];snprintf(label,sizeof(label),"%.24s",feedbackText);display.drawStr(2,63,label);display.setDrawColor(1);unsigned w=uiEase(now-feedbackAt,180,128);display.drawHLine(0,54,w);}
         if(fsr.pressing()){unsigned w=unsigned(fsr.holdElapsed(now)*128/GestureInput::HoldTime);display.drawHLine(0,8,w>128?128:w);}
     }
     flushDisplay();
@@ -729,6 +730,8 @@ void drawNavigation(uint32_t now){
     }else if(nav.page==Page::Garden){drawGarden(now);
     }else if(nav.page==Page::Fishing||nav.page==Page::Aquarium){drawLake(now,nav.page==Page::Aquarium);
     }else if(nav.page==Page::Games){drawMemory(now);
+    }else if(nav.page==Page::Haptics){
+        for(unsigned i=0;i<4;i++){MenuCard c=card(nav.page,i);int y=11+int(i)*11;bool on=nav.index==i;selectedBox(0,y,128,10,on);fitText(3,y+8,62,c.title);char v[20];if(i==0)snprintf(v,sizeof(v),"%s",hapticSettings.enabled?"ON":"OFF");else if(i==1)snprintf(v,sizeof(v),"%u%%",unsigned(hapticSettings.intensity));else if(i==2)snprintf(v,sizeof(v),"%s",hapticSettings.profile==0?"Soft":hapticSettings.profile==1?"Balanced":"Expressive");else snprintf(v,sizeof(v),"2x test");rightText(125,y+8,v);display.setDrawColor(1);}
     }else if(nav.page==Page::Care){
         const char* names[]={"Feed","Pet","Play","Rest"};const char* subs[]={"Snack","Love","Fun","Nap"};unsigned icons[]={13,0,14,15};
         for(unsigned i=0;i<4;i++)tile((i%2)*65,11+(i/2)*22,63,21,names[i],subs[i],icons[i],nav.index==i);
@@ -914,7 +917,7 @@ void loop(){
     tickWork();
     nav.tick(millis());
     life.tick(pet,millis(),nightTime());
-    if(uint32_t(now-lastDiagnostic)>=5000){lastDiagnostic=now;Serial.printf("[animation] frames=%lu transfers=%lu unchanged=%lu avg_us=%lu peak_us=%lu missed=%lu bus=%lu\n",(unsigned long)displayFrames,(unsigned long)displayTransfers,(unsigned long)displaySkipped,(unsigned long)(displayTransfers?displayMicros/displayTransfers:0),(unsigned long)displayPeak,(unsigned long)missedFrames,(unsigned long)POCKETPAL_I2C_HZ);missedFrames=0;displayFrames=displayTransfers=displaySkipped=displayMicros=displayPeak=0;Serial.printf("[status] uptime=%lus heap=%lu mode=%d STA=%d AP=%s clients=%u IP=%s\n",(unsigned long)(now/1000),(unsigned long)ESP.getFreeHeap(),int(WiFi.getMode()),int(WiFi.status()),apReady?"ready":"off",unsigned(WiFi.softAPgetStationNum()),(setupMode?WiFi.softAPIP():WiFi.localIP()).toString().c_str());}if(restarting&&uint32_t(now-restartAt)>1000)ESP.restart();
+    if(uint32_t(now-lastDiagnostic)>=5000){lastDiagnostic=now;Serial.printf("[animation] frames=%lu transfers=%lu unchanged=%lu avg_us=%lu peak_us=%lu missed=%lu bus=%lu\n",(unsigned long)displayFrames,(unsigned long)displayTransfers,(unsigned long)displaySkipped,(unsigned long)(displayTransfers?displayMicros/displayTransfers:0),(unsigned long)displayPeak,(unsigned long)missedFrames,(unsigned long)POCKETPAL_I2C_HZ);missedFrames=0;displayFrames=displayTransfers=displaySkipped=displayMicros=displayPeak=0;Serial.printf("[status] uptime=%lus heap=%lu mode=%d STA=%d AP=%s clients=%u IP=%s\n",(unsigned long)(now/1000),(unsigned long)ESP.getFreeHeap(),int(WiFi.getMode()),int(WiFi.status()),apReady?"ready":"off",unsigned(WiFi.softAPgetStationNum()),(setupMode?WiFi.softAPIP():WiFi.localIP()).toString().c_str());}if(restarting&&uint32_t(now-restartAt)>1000){hapticSettings.enabled=false;hapticApply();ESP.restart();}
     if(uint32_t(now-lastMinute)>=60000){lastMinute+=60000;pet.minute();dirty=true;}
     if(dirty&&uint32_t(millis()-lastSave)>=(saveFault?5000u:60000u))savePet(saveFault?"retry":"periodic");
     if(setupMode){

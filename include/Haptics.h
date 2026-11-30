@@ -64,7 +64,8 @@ public:
         if(initialized&&uint32_t(now-last)<90){if(p.priority>=4&&(waiting==Effect::Silent||p.priority>pattern(waiting).priority)){waiting=e;waitingAt=now;}return false;}
         if(!windowSet||uint32_t(now-window)>=5000){window=now;used=0;windowSet=true;}
         unsigned cost=0;for(unsigned i=0;i<p.count;i++)if(p.steps[i].scale)cost+=duration(p.steps[i]);
-        if(used+cost>480)return false;used+=cost;
+        if(used+cost>480)return false;
+        used+=cost;
         active=p;step=0;at=now;running=true;initialized=true;
         d.write(width(p.steps[0]));return true;
     }
