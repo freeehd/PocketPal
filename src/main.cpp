@@ -469,7 +469,7 @@ void drawProductivityFooter(uint32_t now,bool away){
     if(reminderId>=0&&!work.focusDeadline){
         display.drawStr(2,62,reminderId>=int(WORK_SLOTS)?"HABIT DUE":"TASK DUE");
         char title[25];snprintf(title,sizeof(title),"%.20s",reminderText);
-        int w=display.getStrWidth(title);display.drawStr(43,62,title);
+        fitText(43,62,65,title);
         display.drawStr(111,62,"2x");
         return;
     }
@@ -487,7 +487,7 @@ void drawProductivityFooter(uint32_t now,bool away){
         display.drawStr(2,62,trip);return;
     }
     const unsigned due=work.due(),done=work.done();
-    const unsigned percent=due?min(100u,done*100u/due):100u;
+    const unsigned percent=due?(done>=due?100u:done*100u/due):100u;
     display.drawFrame(2,56,34,3);if(percent)display.drawBox(3,57,percent?unsigned(32u*percent/100u):0,1);
     char line[27];bool found=false;
     for(unsigned i=0;i<WORK_SLOTS;i++)if(work.tasks[i].title[0]&&!work.tasks[i].done){
@@ -497,7 +497,7 @@ void drawProductivityFooter(uint32_t now,bool away){
         snprintf(line,sizeof(line),"Habit: %.20s",work.habits[i].title);found=true;break;
     }
     if(!found)snprintf(line,sizeof(line),due?"All done today!":"Ready when you are");
-    display.drawStr(42,62,line);
+    fitText(42,62,84,line);
     char count[8];snprintf(count,sizeof(count),"%u/%u",done,due);rightText(126,52,count);
 }
 void drawHabitat(uint32_t now){
@@ -532,8 +532,7 @@ void render(){
     else if(setupMode){display.drawStr(0,7,"JOIN WI-FI:");display.drawStr(0,17,apName.c_str());display.drawStr(0,28,"Wi-Fi password:");display.drawStr(0,38,apPassword.c_str());display.drawStr(0,49,"Open 192.168.4.1");display.drawStr(0,60,"Web: sahoor / 1209");}
     else if(nav.page!=Page::Home){drawNavigation(now);}
     else {drawHabitat(now);
-        if(!work.focusDeadline&&reminderId>=0){display.setDrawColor(1);display.drawRBox(0,32,128,32,2);display.setDrawColor(0);display.drawStr(3,40,reminderId>=int(WORK_SLOTS)?"HABIT REMINDER":"TASK REMINDER");char line[25];snprintf(line,sizeof(line),"%.24s",reminderText);display.drawStr(3,50,line);display.drawStr(3,61,"2x open / hold focus");display.setDrawColor(1);}
-        else if(!work.focusDeadline&&feedbackText[0]&&uint32_t(now-feedbackAt)<1800){
+        if(!work.focusDeadline&&feedbackText[0]&&uint32_t(now-feedbackAt)<1800){
             if((feedbackEffect==Effect::Celebrate||feedbackEffect==Effect::FocusDone||feedbackEffect==Effect::Knock)&&uint32_t(now-feedbackAt)<650){unsigned dt=now-feedbackAt;int spread=4+int(uiEase(dt,500,12));for(int i=0;i<3;i++){int xx=64+(i-1)*spread*2,yy=12+int((dt/90+i*3)%7);display.drawHLine(xx-1,yy,3);display.drawVLine(xx,yy-1,3);}}display.setDrawColor(1);display.drawBox(0,55,128,9);display.setDrawColor(0);char label[26];snprintf(label,sizeof(label),"%.24s",feedbackText);display.drawStr(2,63,label);display.setDrawColor(1);unsigned w=uiEase(now-feedbackAt,180,128);display.drawHLine(0,54,w);}
         if(fsr.pressing()){unsigned w=unsigned(fsr.holdElapsed(now)*128/GestureInput::HoldTime);display.drawHLine(0,8,w>128?128:w);}
     }
