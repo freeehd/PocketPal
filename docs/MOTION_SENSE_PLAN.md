@@ -123,6 +123,7 @@ Not yet verified: firmware compilation, sensor calibration persistence, physical
 2. **Safe integration:** pickup/put-down and tilt browse/preview behind context gates; button remains the confirmation path.
 3. **Contextual productivity:** Today dashboard footer, reminder queue delivery independent of current page, focus suppression and reminder deferral.
 4. **Companion reactions:** focus reading, pause, completion, task completion, habit completion and calm reminder attention are wired into existing Life activities; continue with pickup/put-down polish.
+5. **Burrow dashboard:** compact progress and contextual footer implemented; validate legibility and information priority on the physical 128×64 OLED.
 5. **Focus dial and advanced gestures:** initial preset-based dial is implemented; validate on-device before adding custom increments, rotation, or gesture sequences.
 6. **Navigation and web alignment:** reorganize launcher destinations and keep Safari as the management centre.
 7. **Validation:** native tests, firmware build, browser checks, cold boot with sensor attached, sensor-absent boot, I2C coexistence, OLED frame timing, focus/reminder regression, physical threshold tuning.
