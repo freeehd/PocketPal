@@ -98,6 +98,10 @@ int activeSaveSlot=-1;
 uint32_t saveGeneration=0;
 bool saveFault=false;
 bool savePet(const char* reason);
+void clearPendingReminder(){
+    reminderId=-1;reminderText[0]=0;
+    if(prefsOK)prefs.remove("reminder-id");
+}
 
 HapticSettings hapticSettings;
 struct HapticRequest {Effect effect;uint32_t at;};
@@ -543,7 +547,7 @@ void tickWork(){
     // Keep a due reminder queued until the user opens, snoozes or dismisses it.
     // Navigation away from Home must not discard it; active focus defers delivery.
     if(reminderId>=0&&(!adventure.reminders.pending(work,reminderId>=int(WORK_SLOTS),unsigned(reminderId)%WORK_SLOTS,d)||strcmp(reminderText,reminderId>=int(WORK_SLOTS)?work.habits[reminderId-WORK_SLOTS].title:work.tasks[reminderId].title))){
-        reminderId=-1;reminderText[0]=0;if(prefsOK)prefs.remove("reminder-id");
+        clearPendingReminder();
     }
     if(!setupMode&&!work.focusDeadline&&utc&&pet.zoneSet&&reminderId<0&&(!lastReminderShown||uint32_t(now-lastReminderShown)>=60000)){
         unsigned minute=unsigned((int64_t(utc)/60+pet.utcOffset)%1440);
@@ -638,19 +642,19 @@ void mutateWork(){
     const String op=server.arg("op"),title=server.arg("title");uint32_t i=0,k=0,d=0,target=0,value=0;
     bool ok=false;const uint32_t day=localDay(),coins=pet.coins,before=work.revision;
     if(op=="habitAdd"&&numberArg("kind",k)&&numberArg("days",d)&&numberArg("target",target))ok=work.addHabit(title.c_str(),k,d,target);
-    else if(op=="habitRemove"&&numberArg("slot",i)){ok=work.removeHabit(i);if(ok){adventure.reminders.clearHabit(i);if(reminderId==int(i+WORK_SLOTS)){reminderId=-1;reminderText[0]=0;}}}
+    else if(op=="habitRemove"&&numberArg("slot",i)){ok=work.removeHabit(i);if(ok){adventure.reminders.clearHabit(i);if(reminderId==int(i+WORK_SLOTS)){clearPendingReminder();}}}
     else if(op=="habitProgress"&&numberArg("slot",i)&&numberArg("value",value))ok=work.progressHabit(i,value,day,pet);
     else if(op=="taskAdd")ok=work.addTask(title.c_str());
-    else if(op=="taskRemove"&&numberArg("slot",i)){ok=work.removeTask(i);if(ok){adventure.reminders.clearTask(i);if(reminderId==int(i)){reminderId=-1;reminderText[0]=0;}}}
+    else if(op=="taskRemove"&&numberArg("slot",i)){ok=work.removeTask(i);if(ok){adventure.reminders.clearTask(i);if(reminderId==int(i)){clearPendingReminder();}}}
     else if(op=="taskFinish"&&numberArg("slot",i))ok=work.finishTask(i,day,pet);
     else if(op=="questClaim")ok=work.claim(day,pet);
     else if(op=="focusStart"&&numberArg("minutes",value))ok=work.startFocus(utcNow(),day,value);
     else if(op=="focusCancel")ok=work.cancelFocus();
     else if(op=="focusPause")ok=work.pauseFocus(utcNow());
     else if(op=="focusResume")ok=work.resumeFocus(utcNow(),day);
-    else if(op=="reminder"&&numberArg("slot",i)&&numberArg("value",value)){ok=work.setReminder(i,value);if(ok){adventure.reminders.clearHabit(i);work.changed();if(reminderId==int(i+WORK_SLOTS)){reminderId=-1;reminderText[0]=0;}}}
-    else if(op=="taskReminder"&&numberArg("slot",i)&&numberArg("value",value)&&(value==0||(utcNow()&&value>=utcNow()&&value-utcNow()<=366u*86400u))){ok=adventure.reminders.setTask(work,i,value);if(ok){work.changed();if(reminderId==int(i)){reminderId=-1;reminderText[0]=0;}}}
-    else if(op=="reminderSnooze"&&numberArg("slot",i)&&i<2*WORK_SLOTS&&reminderId==int(i)){ok=adventure.reminders.snooze(work,int(i),day,utcNow());if(ok){work.changed();if(reminderId==int(i)){reminderId=-1;reminderText[0]=0;}}}
+    else if(op=="reminder"&&numberArg("slot",i)&&numberArg("value",value)){ok=work.setReminder(i,value);if(ok){adventure.reminders.clearHabit(i);work.changed();if(reminderId==int(i+WORK_SLOTS)){clearPendingReminder();}}}
+    else if(op=="taskReminder"&&numberArg("slot",i)&&numberArg("value",value)&&(value==0||(utcNow()&&value>=utcNow()&&value-utcNow()<=366u*86400u))){ok=adventure.reminders.setTask(work,i,value);if(ok){work.changed();if(reminderId==int(i)){clearPendingReminder();}}}
+    else if(op=="reminderSnooze"&&numberArg("slot",i)&&i<2*WORK_SLOTS&&reminderId==int(i)){ok=adventure.reminders.snooze(work,int(i),day,utcNow());if(ok){work.changed();if(reminderId==int(i)){clearPendingReminder();}}}
     else if(op=="reminderDismiss"&&numberArg("slot",i)&&i<2*WORK_SLOTS&&reminderId==int(i)){reminderId=-1;reminderText[0]=0;ok=true;}
     else if(op=="history"&&numberArg("slot",i)&&numberArg("offset",k)&&numberArg("value",value)&&value<=1)ok=work.correctHistory(i,k,value!=0,day);
     else if(op=="weeklyClaim")ok=work.claimWeekly(day,pet);
