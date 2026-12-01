@@ -30,10 +30,11 @@ public:
 private:
     TwoWire* bus=nullptr;
     uint8_t address=Address;
-    bool ready=false, calibrated=false, lifted=false, flipped=false;
-    uint32_t lastSample=0, lastEvent=0, stillSince=0, movementSince=0;
+    bool ready=false, calibrated=false, lifted=false, flipped=false, baselineSet=false;
+    uint8_t readErrors=0;
+    uint32_t lastSample=0, lastEvent=0, stillSince=0, movementSince=0, lastMovementAt=0;
     float axBias=0, ayBias=0, azBias=0, gxBias=0, gyBias=0, gzBias=0;
-    float gravX=0, gravY=0, gravZ=1;
+    float gravX=0, gravY=0, gravZ=1, baseRoll=0, basePitch=0;
     float prevMagnitude=1.0f, shakeEnergy=0;
     uint32_t tapAt=0;
     uint8_t tapCount=0;
@@ -79,17 +80,22 @@ private:
         gravZ=alpha*gravZ+(1.0f-alpha)*s.az;
         const float norm=sqrtf(gravX*gravX+gravY*gravY+gravZ*gravZ);
         if(norm>0.2f){gravX/=norm;gravY/=norm;gravZ/=norm;}
-        reading.roll=atan2f(gravY,gravZ)*57.2957795f;
-        reading.pitch=atan2f(-gravX,sqrtf(gravY*gravY+gravZ*gravZ))*57.2957795f;
+        const float rawRoll=atan2f(gravY,gravZ)*57.2957795f;
+        const float rawPitch=atan2f(-gravX,sqrtf(gravY*gravY+gravZ*gravZ))*57.2957795f;
+        if(!baselineSet){baseRoll=rawRoll;basePitch=rawPitch;baselineSet=true;}
+        reading.roll=rawRoll-baseRoll;
+        reading.pitch=rawPitch-basePitch;
         const float magnitude=sqrtf(s.ax*s.ax+s.ay*s.ay+s.az*s.az);
         const bool moving=fabsf(magnitude-1.0f)>0.22f||
             fabsf(s.gx)>45.0f||fabsf(s.gy)>45.0f||fabsf(s.gz)>45.0f;
-        if(moving){if(!movementSince)movementSince=now;stillSince=0;}
+        if(moving){if(!movementSince)movementSince=now;lastMovementAt=now;stillSince=0;}
         else {movementSince=0;if(!stillSince)stillSince=now;}
 
-        // This is inferred presence, not reliable grip detection.
+        // This is inferred presence, not reliable grip detection. Keep a short
+        // movement history so the held orientation can settle before pickup fires.
         const bool stableHeld=fabsf(reading.pitch)>24.0f||fabsf(reading.roll)>24.0f;
-        if(!lifted&&movementSince&&stableHeld&&uint32_t(now-movementSince)>120){
+        if(!lifted&&stableHeld&&lastMovementAt&&uint32_t(now-lastMovementAt)<1200&&
+           uint32_t(now-lastMovementAt)>120){
             lifted=true;emit(MotionEvent::Pickup,now);
         }
         if(lifted&&stillSince&&uint32_t(now-stillSince)>900&&
@@ -137,7 +143,7 @@ private:
 
 public:
     bool begin(TwoWire& wire,uint8_t addr=Address) {
-        bus=&wire;address=addr;ready=false;pending=MotionEvent::None;
+        bus=&wire;address=addr;ready=false;pending=MotionEvent::None;readErrors=0;baselineSet=false;lastMovementAt=0;
         uint8_t who=0;
         if(!readBytes(0x75,&who,1)||who!=0x68)return false;
         if(!writeReg(0x6B,0x01)||!writeReg(0x1C,0x00)||
@@ -171,7 +177,11 @@ public:
     void tick(uint32_t now) {
         if(!ready||uint32_t(now-lastSample)<SampleIntervalMs)return;
         lastSample=now;MotionReading s;
-        if(!readRaw(s)){ready=false;reading.valid=false;return;}
+        if(!readRaw(s)){
+            if(++readErrors>=5){ready=false;reading.valid=false;}
+            return;
+        }
+        readErrors=0;
         updateOrientation(s,now);
         reading.ax=s.ax;reading.ay=s.ay;reading.az=s.az;
         reading.gx=s.gx;reading.gy=s.gy;reading.gz=s.gz;reading.valid=true;
