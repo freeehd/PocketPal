@@ -121,7 +121,9 @@ The device remains glanceable and tactile. Safari remains the management/control
 - [x] A newly due reminder triggers one calm listening-pose attention cue and the existing reminder feedback; a reminder restored after reboot gets the visual companion cue without replaying a boot-time haptic.
 - [x] Reminder delivery is not started in the same clock tick as focus completion, avoiding competing celebration and reminder reactions.
 
-Not yet verified: firmware compilation, sensor calibration persistence, physical false-positive rates, enclosure-specific tap/shake thresholds, cold boot with the sensor attached, and haptic actuator strength.
+CI verified: native tests, sprite atlas regeneration, embedded browser script syntax, and ESP32-C3 firmware compilation all pass on corrected-commit runs [#46762822071](https://github.com/freeehd/PocketPal/actions/runs/46762822071) and [#46762830000](https://github.com/freeehd/PocketPal/actions/runs/46762830000).
+
+Still requires physical verification: sensor-absent boot, cold boot with the GY-521 attached, OLED/I2C coexistence, gesture false-positive rates, enclosure-specific tap/shake thresholds, OLED legibility, and haptic actuator strength.
 
 ## Implementation sequence
 1. **Foundation:** optional MPU6050 driver, bounded sampling, filtering, calibration/status, semantic gesture event API, unit/native tests.
@@ -143,3 +145,23 @@ Not yet verified: firmware compilation, sensor calibration persistence, physical
 - Active focus is not disrupted by incidental movement.
 - V8 saves remain readable and unchanged.
 - Physical tuning and hardware-dependent behaviours are clearly marked as unverified until tested on the device.
+
+## Physical verification checklist
+
+Run this checklist on the assembled enclosure before enabling more aggressive gestures or marking the PR ready for merge:
+
+| Test | Procedure | Expected result |
+|---|---|---|
+| Sensor absent | Cold boot with GY-521 disconnected | Normal OLED, button, FSR, Wi-Fi and productivity operation; no boot loop |
+| Shared I2C | Cold boot with OLED and GY-521 on GPIO8/9 | Both devices initialize; display remains stable |
+| Neutral acquisition | Power on while the enclosure is stationary and flat | No navigation event during the initial neutral acquisition window |
+| Pickup / put-down | Lift the enclosure, hold it, then set it down | One pickup reaction and one settle reaction; no repeated event storm |
+| Tilt browse | Hold a deliberate left/right tilt, then return to neutral | One menu step per deliberate tilt; no drift or repeated stepping while held |
+| Forward / back | Tilt forward and backward from a menu | Opens or previews only; back returns; no work action is committed |
+| Focus protection | Move the enclosure during active and paused focus | No motion-driven navigation or accidental focus mutation |
+| Reminder safety | Trigger a reminder, then navigate and reboot before handling it | Reminder remains pending; only button actions snooze, dismiss or open its target |
+| I2C fault tolerance | Disconnect or interrupt sensor communication during a controlled bench test | Sensor input disables gracefully; existing controls continue working |
+| Display readability | Review Home, Today, Focus dial and reminder screens at normal viewing distance | No clipped text, unreadable footer or persistent overlay covering the rabbit |
+| Haptics | Compare each cue while device is assembled and powered normally | Distinct, perceptible cues without brownout, servo chatter or excessive movement |
+
+Record false positives and missed gestures across repeated trials. Tune thresholds only from observed enclosure behaviour; do not weaken focus/action safety gates to make gestures feel more responsive.
