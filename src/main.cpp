@@ -693,8 +693,9 @@ void mutateWork(){
 struct MenuCard {char title[26],detail[26];uint8_t icon;};
 const Page ROOT_PAGES[]={Page::Care,Page::Focus,Page::Habits,Page::Tasks,Page::Quests,Page::World,Page::Bag,Page::Shop,Page::Stats,Page::Settings,Page::Network,Page::Studio,Page::Help,Page::Garden,Page::LakeGroup,Page::Workshop,Page::Fishing,Page::Aquarium,Page::Craft,Page::Games,Page::Haptics};
 const char* ROOT_NAMES[]={"Care","Focus","Habits","Tasks","Quests","Adventures","Inventory","Shop","Rabbit stats","Settings","Network","Animation studio","How to use","Garden","Lake","Workshop","Fishing","Aquarium","Crafting","Memory game","Haptics"};
-const Page LAUNCH[]={Page::RabbitGroup,Page::TodayGroup,Page::WorldGroup,Page::DeviceGroup};
-const char* LAUNCH_NAMES[]={"Rabbit","Today","World","Device"};
+// Put the user's day first: the launcher is a productivity surface, not a pet-game hub.
+const Page LAUNCH[]={Page::TodayGroup,Page::RabbitGroup,Page::WorldGroup,Page::DeviceGroup};
+const char* LAUNCH_NAMES[]={"Today","Buddy","Explore","Device"};
 const Page RABBIT_GROUP[]={Page::Care,Page::Stats,Page::Games};
 const Page TODAY_GROUP[]={Page::Focus,Page::Habits,Page::Tasks,Page::Quests};
 const Page WORLD_GROUP[]={Page::World,Page::Garden,Page::LakeGroup,Page::Workshop};
@@ -727,7 +728,13 @@ MenuCard card(Page page,unsigned i){
     unsigned n=0;const Page* group=groupItems(page,n);
     if(group&&i<n){for(unsigned k=0;k<sizeof(ROOT_PAGES)/sizeof(ROOT_PAGES[0]);k++)if(ROOT_PAGES[k]==group[i]){snprintf(c.title,sizeof(c.title),"%s",ROOT_NAMES[k]);snprintf(c.detail,sizeof(c.detail),"%s",ROOT_HINTS[k]);const uint8_t icons[]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,16,7,16,16,7,14,9};c.icon=icons[k];return c;}}
     switch(page){
-    case Page::Root:snprintf(c.title,sizeof(c.title),"%s",LAUNCH_NAMES[i]);c.icon=uint8_t(i);break;
+    case Page::Root:
+        snprintf(c.title,sizeof(c.title),"%s",LAUNCH_NAMES[i]);c.icon=uint8_t(i);
+        if(i==0)snprintf(c.detail,sizeof(c.detail),"%u/%u complete",work.done(),work.due());
+        else if(i==1)snprintf(c.detail,sizeof(c.detail),"%s",activityName(life.activity()));
+        else if(i==2)snprintf(c.detail,sizeof(c.detail),"%s",adventure.ready(utcNow())?"Ready to collect":adventure.active()?"Out exploring":"Optional adventures");
+        else snprintf(c.detail,sizeof(c.detail),"Device preferences");
+        break;
     case Page::Care:{const char* titles[]={"Feed","Pet","Play","Rest"};const char* hints[]={"A little snack","A little love","Let's have fun","Time to relax"};snprintf(c.title,sizeof(c.title),"%s",titles[i]);snprintf(c.detail,sizeof(c.detail),"%s",hints[i]);c.icon=0;break;}
     case Page::Focus:c.icon=1;if(work.focusDeadline||work.focusPaused){snprintf(c.title,sizeof(c.title),"%s",i?"Cancel session":work.focusDeadline?"Pause session":"Resume session");uint32_t now=utcNow(),r=work.focusPaused?work.focusPaused:now&&work.focusDeadline>now?work.focusDeadline-now:0;snprintf(c.detail,sizeof(c.detail),"%lu:%02lu remaining",(unsigned long)(r/60),(unsigned long)(r%60));}else{snprintf(c.title,sizeof(c.title),"%u minute focus",FOCUS_PRESETS[i]);snprintf(c.detail,sizeof(c.detail),"Read with your rabbit");}break;
     case Page::Quests:c.icon=4;snprintf(c.title,sizeof(c.title),"%s",i?"Weekly quest":"Daily quest");if(i)snprintf(c.detail,sizeof(c.detail),"%u/5 %s",unsigned(work.weeklyDays),work.weeklyClaimed?"claimed":"+100 coins");else snprintf(c.detail,sizeof(c.detail),"%u/%u %s",work.done(),work.due(),work.questClaimed?"claimed":"+40 coins");break;
@@ -923,11 +930,11 @@ void drawNavigation(uint32_t now){
     char n[32];snprintf(n,sizeof(n),"%u/%u",count?unsigned(nav.index)+1:0,count);rightText(126,7,n);
     display.drawHLine(0,9,128);
     if(nav.page==Page::Root){
-        snprintf(n,sizeof(n),"%u/%u",work.done(),work.due());
-        tile(0,11,63,21,"Rabbit","Care",0,nav.index==0);
-        tile(65,11,63,21,"Today",n,2,nav.index==1);
-        tile(0,33,63,21,"World",adventure.ready(utcNow())?"Loot!":adventure.active()?"Away":"Explore",5,nav.index==2);
-        tile(65,33,63,21,"Device","Setup",9,nav.index==3);
+        snprintf(n,sizeof(n),"%u/%u done",work.done(),work.due());
+        tile(0,11,63,21,"Today",n,2,nav.index==0);
+        tile(65,11,63,21,"Buddy",activityName(life.activity()),0,nav.index==1);
+        tile(0,33,63,21,"Explore",adventure.ready(utcNow())?"Loot ready":adventure.active()?"Away":"Optional",5,nav.index==2);
+        tile(65,33,63,21,"Device","Settings",9,nav.index==3);
     }else if(nav.page==Page::Habits||nav.page==Page::Tasks){
         drawChecklist(now,count);
     }else if(nav.page==Page::Garden){drawGarden(now);
@@ -1163,7 +1170,7 @@ void loop(){
         if(work.focusDeadline||work.focusPaused)continue;
         if(event==MotionEvent::TiltLeft||event==MotionEvent::TiltRight){
             if(nav.page==Page::Home){
-                nav.push(Page::TodayGroup,now,event==MotionEvent::TiltRight?0:3);
+                nav.push(Page::TodayGroup,now,event==MotionEvent::TiltRight?0:2);
             }else if(nav.page!=Page::Confirm&&nav.page!=Page::Reminder){
                 unsigned count=menuCount(nav.page);
                 if(count){
