@@ -83,6 +83,12 @@ public:
     int moveTo()const{return moving?to:anchor;}
     bool facingLeft()const{return moving&&to>from;}
     void greet(uint32_t now){if(focusWanted)return;startActivity(Activity::Cuddle,now,4500,position(now));}
+    // A completed focus session gets a distinct playful celebration rather
+    // than the generic greeting used for routine affection/rewards.
+    void focusComplete(uint32_t now){
+        focusWanted=false;focusReading=false;pendingCare=false;
+        startActivity(Activity::Play,now,6500,position(now));
+    }
     void react(Action a,uint32_t now){
         if(focusWanted)return;
         // Care stats are applied by the caller immediately; finish airborne motion before changing pose.
