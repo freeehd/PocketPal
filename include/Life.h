@@ -106,6 +106,13 @@ public:
         focusWanted=active;
         if(!active&&focusReading){focusReading=false;startActivity(Activity::Idle,now,1200,position(now));}
     }
+    // Pausing is intentionally different from ending a session: the rabbit
+    // looks up from its book, then settles back into its ordinary behaviour.
+    void setFocusPaused(bool paused,uint32_t now){
+        if(!paused)return;
+        focusWanted=false;
+        if(focusReading){focusReading=false;startActivity(Activity::Curious,now,1900,position(now));}
+    }
     void tick(const Pet& pet,uint32_t now,bool night){
         if(!initialized)begin(now,1);
         if(focusWanted){
