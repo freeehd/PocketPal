@@ -640,13 +640,13 @@ void mutateWork(){
     tickWork();
     uint32_t rev=0;if(!numberArg("rev",rev)||rev!=work.revision){server.send(409,"application/json","{\"error\":\"state changed; refresh\"}");return;}
     const String op=server.arg("op"),title=server.arg("title");uint32_t i=0,k=0,d=0,target=0,value=0;
-    bool ok=false;const uint32_t day=localDay(),coins=pet.coins,before=work.revision;
+    bool ok=false,completionReaction=false,completionHabit=false;const uint32_t day=localDay(),coins=pet.coins,before=work.revision;
     if(op=="habitAdd"&&numberArg("kind",k)&&numberArg("days",d)&&numberArg("target",target))ok=work.addHabit(title.c_str(),k,d,target);
     else if(op=="habitRemove"&&numberArg("slot",i)){ok=work.removeHabit(i);if(ok){adventure.reminders.clearHabit(i);if(reminderId==int(i+WORK_SLOTS)){clearPendingReminder();}}}
-    else if(op=="habitProgress"&&numberArg("slot",i)&&numberArg("value",value)){ok=work.progressHabit(i,value,day,pet);if(ok&&i<WORK_SLOTS&&reminderId==int(i+WORK_SLOTS)&&work.habits[i].progress>=work.habits[i].target)clearPendingReminder();}
+    else if(op=="habitProgress"&&numberArg("slot",i)&&numberArg("value",value)){uint32_t prior=i<WORK_SLOTS?work.habits[i].progress:0;ok=work.progressHabit(i,value,day,pet);if(ok&&i<WORK_SLOTS&&work.habits[i].progress>=work.habits[i].target){completionReaction=prior<work.habits[i].target;completionHabit=true;if(reminderId==int(i+WORK_SLOTS))clearPendingReminder();}}
     else if(op=="taskAdd")ok=work.addTask(title.c_str());
     else if(op=="taskRemove"&&numberArg("slot",i)){ok=work.removeTask(i);if(ok){adventure.reminders.clearTask(i);if(reminderId==int(i)){clearPendingReminder();}}}
-    else if(op=="taskFinish"&&numberArg("slot",i)){ok=work.finishTask(i,day,pet);if(ok&&reminderId==int(i))clearPendingReminder();}
+    else if(op=="taskFinish"&&numberArg("slot",i)){bool wasDone=i<WORK_SLOTS&&work.tasks[i].done;ok=work.finishTask(i,day,pet);completionReaction=ok&&!wasDone;completionHabit=false;if(ok&&reminderId==int(i))clearPendingReminder();}
     else if(op=="questClaim")ok=work.claim(day,pet);
     else if(op=="focusStart"&&numberArg("minutes",value))ok=work.startFocus(utcNow(),day,value);
     else if(op=="focusCancel")ok=work.cancelFocus();
@@ -666,7 +666,7 @@ void mutateWork(){
     else if(op=="plant"||op=="water"||op=="harvest"||op=="craft"||op=="craftToggle"||op=="gameGuess"){if(numberArg("slot",i))ok=worldAction(op,i,day);}
     else if(op=="carrotFeed"||op=="cast"||op=="reel"||op=="gameStart"||op=="gameRecall"||op=="gameReset")ok=worldAction(op,0,day);
     if(!ok){feedback(Effect::Error,FeedbackSource::Web);server.send(400,"application/json","{\"error\":\"invalid action, capacity or clock unavailable\"}");return;}
-    bool changed=work.revision!=before,saved=true;if(changed){dirty=true;saved=savePet("productivity");if(work.focusPaused)life.setFocusPaused(true,millis());else life.setFocus(work.focusDeadline!=0,millis());if(pet.coins>coins)life.greet(millis());}
+    bool changed=work.revision!=before,saved=true;if(changed){dirty=true;saved=savePet("productivity");if(work.focusPaused)life.setFocusPaused(true,millis());else life.setFocus(work.focusDeadline!=0,millis());if(completionReaction)life.workComplete(completionHabit,millis());else if(pet.coins>coins)life.greet(millis());}
     actionFeedback(op.c_str(),i,true,changed,saved,FeedbackSource::Web);sendWork();
 }
 
