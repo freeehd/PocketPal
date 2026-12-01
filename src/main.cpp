@@ -43,6 +43,7 @@ static_assert(POCKETPAL_FRAME_US>0,"frame period must be positive");
 uint32_t nextFrameUs=0,missedFrames=0;
 #include <cstring>
 #include "PressInput.h"
+#include "MotionSense.h"
 #ifndef POCKETPAL_FSR_SENSE
 #define POCKETPAL_FSR_SENSE 0
 #endif
@@ -91,6 +92,7 @@ uint8_t wifiQRBytes[128];
 bool qrReady=false, manualSetupView=false, showQR=true;
 uint32_t setupViewAt=0;
 GestureInput fsr;
+MotionSense motion;
 void navigate(Gesture g,uint32_t now);
 int activeSaveSlot=-1;
 uint32_t saveGeneration=0;
@@ -1059,6 +1061,10 @@ void setup(){
     pinMode(POCKETPAL_FSR_RETURN,OUTPUT_OPEN_DRAIN);digitalWrite(POCKETPAL_FSR_RETURN,LOW);
     Serial.printf("\n[PocketPal] Boot; reset reason=%d, free heap=%lu\n",int(esp_reset_reason()),(unsigned long)ESP.getFreeHeap());
     Serial.println("[boot] Initializing OLED");display.setBusClock(POCKETPAL_I2C_HZ);display.begin();display.setContrast(90);
+    // The MPU6050 shares the OLED's already-initialized I2C bus. It is optional:
+    // a missing sensor must never prevent normal PocketPal startup.
+    if(motion.begin(Wire))Serial.println("[motion] MPU6050 ready on shared I2C bus");
+    else Serial.println("[motion] MPU6050 unavailable; button and FSR controls remain active");
     Serial.println("[boot] Opening preferences");prefsOK=prefs.begin("pocketpal",false);if(prefsOK){loadPet();loadHapticSettings();apPassword=prefs.getString("admin","");ssid=prefs.getString("ssid","");wifiPass=prefs.getString("wifi-pass","");}
     else {saveFault=true;Serial.println("[boot] Preferences unavailable; setup will not persist");}
     display.setContrast(adventure.brightness);
@@ -1076,6 +1082,24 @@ void setup(){
 }
 void loop(){
     server.handleClient();uint32_t now=millis();pollFSR(now);now=millis();
+    motion.tick(now);
+    for(MotionEvent event=motion.takeEvent();event!=MotionEvent::None;event=motion.takeEvent()){
+        // Motion may browse or wake the companion, never commit a productivity action.
+        if(event==MotionEvent::Pickup){
+            life.greet(now);
+            feedback(Effect::Heartbeat,FeedbackSource::Ambient);
+        }else if(event==MotionEvent::PutDown){
+            feedback(Effect::Soft,FeedbackSource::Ambient);
+        }else if(!work.focusDeadline&&!work.focusPaused&&nav.page!=Page::Home&&
+                 (event==MotionEvent::TiltLeft||event==MotionEvent::TiltRight)){
+            unsigned count=menuCount(nav.page);
+            if(count){
+                if(event==MotionEvent::TiltRight)nav.next(count,now);
+                else {nav.index=uint8_t((nav.index+count-1)%count);nav.changedAt=nav.lastInput=now;}
+                feedback(Effect::Tick,FeedbackSource::Ambient);
+            }
+        }
+    }
     if(!clockStarted&&WiFi.status()==WL_CONNECTED){configTime(0,0,"pool.ntp.org","time.nist.gov");clockStarted=true;}
     if(uint32_t(now-presenceAt)>=12u*60u*60u*1000u){presence="Unknown";presenceAt=now;}
     tickWork();tickWeather();
