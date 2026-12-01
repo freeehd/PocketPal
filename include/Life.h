@@ -89,6 +89,11 @@ public:
         focusWanted=false;focusReading=false;pendingCare=false;
         startActivity(Activity::Play,now,6500,position(now));
     }
+    // Completion reactions are intentionally brief and distinct by work type.
+    void workComplete(bool habit,uint32_t now){
+        if(focusWanted)return;
+        startActivity(habit?Activity::Cuddle:Activity::Play,now,habit?3000:4200,position(now));
+    }
     void react(Action a,uint32_t now){
         if(focusWanted)return;
         // Care stats are applied by the caller immediately; finish airborne motion before changing pose.
