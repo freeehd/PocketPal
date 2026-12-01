@@ -643,10 +643,10 @@ void mutateWork(){
     bool ok=false;const uint32_t day=localDay(),coins=pet.coins,before=work.revision;
     if(op=="habitAdd"&&numberArg("kind",k)&&numberArg("days",d)&&numberArg("target",target))ok=work.addHabit(title.c_str(),k,d,target);
     else if(op=="habitRemove"&&numberArg("slot",i)){ok=work.removeHabit(i);if(ok){adventure.reminders.clearHabit(i);if(reminderId==int(i+WORK_SLOTS)){clearPendingReminder();}}}
-    else if(op=="habitProgress"&&numberArg("slot",i)&&numberArg("value",value))ok=work.progressHabit(i,value,day,pet);
+    else if(op=="habitProgress"&&numberArg("slot",i)&&numberArg("value",value)){ok=work.progressHabit(i,value,day,pet);if(ok&&i<WORK_SLOTS&&reminderId==int(i+WORK_SLOTS)&&work.habits[i].progress>=work.habits[i].target)clearPendingReminder();}
     else if(op=="taskAdd")ok=work.addTask(title.c_str());
     else if(op=="taskRemove"&&numberArg("slot",i)){ok=work.removeTask(i);if(ok){adventure.reminders.clearTask(i);if(reminderId==int(i)){clearPendingReminder();}}}
-    else if(op=="taskFinish"&&numberArg("slot",i))ok=work.finishTask(i,day,pet);
+    else if(op=="taskFinish"&&numberArg("slot",i)){ok=work.finishTask(i,day,pet);if(ok&&reminderId==int(i))clearPendingReminder();}
     else if(op=="questClaim")ok=work.claim(day,pet);
     else if(op=="focusStart"&&numberArg("minutes",value))ok=work.startFocus(utcNow(),day,value);
     else if(op=="focusCancel")ok=work.cancelFocus();
@@ -655,7 +655,7 @@ void mutateWork(){
     else if(op=="reminder"&&numberArg("slot",i)&&numberArg("value",value)){ok=work.setReminder(i,value);if(ok){adventure.reminders.clearHabit(i);work.changed();if(reminderId==int(i+WORK_SLOTS)){clearPendingReminder();}}}
     else if(op=="taskReminder"&&numberArg("slot",i)&&numberArg("value",value)&&(value==0||(utcNow()&&value>=utcNow()&&value-utcNow()<=366u*86400u))){ok=adventure.reminders.setTask(work,i,value);if(ok){work.changed();if(reminderId==int(i)){clearPendingReminder();}}}
     else if(op=="reminderSnooze"&&numberArg("slot",i)&&i<2*WORK_SLOTS&&reminderId==int(i)){ok=adventure.reminders.snooze(work,int(i),day,utcNow());if(ok){work.changed();if(reminderId==int(i)){clearPendingReminder();}}}
-    else if(op=="reminderDismiss"&&numberArg("slot",i)&&i<2*WORK_SLOTS&&reminderId==int(i)){reminderId=-1;reminderText[0]=0;ok=true;}
+    else if(op=="reminderDismiss"&&numberArg("slot",i)&&i<2*WORK_SLOTS&&reminderId==int(i)){clearPendingReminder();ok=true;}
     else if(op=="history"&&numberArg("slot",i)&&numberArg("offset",k)&&numberArg("value",value)&&value<=1)ok=work.correctHistory(i,k,value!=0,day);
     else if(op=="weeklyClaim")ok=work.claimWeekly(day,pet);
     else if(op=="buy"&&numberArg("slot",i))ok=work.buy(i,pet);
@@ -972,7 +972,7 @@ void executeMenu(Page page,unsigned i,uint32_t now,bool confirmed=false){
     if(page==Page::Habits||page==Page::Tasks){i=listSlot(page,i);if(i==WORK_SLOTS)return;}
     const uint32_t before=work.revision,coins=pet.coins,xp=pet.xp,day=localDay();bool ok=false;
     uint32_t oldProgress=page==Page::Habits?work.habits[i].progress:0;
-    if(page==Page::Reminder){int id=reminderId;bool habit=id>=int(WORK_SLOTS);unsigned slot=id<0?WORK_SLOTS:unsigned(id)%WORK_SLOTS;if(!adventure.reminders.pending(work,habit,slot,day)){reminderId=-1;reminderText[0]=0;if(prefsOK)prefs.remove("reminder-id");nav.enter(Page::Home,now);feedback(Effect::Soft);return;}if(i==1){if(!prefsOK||!adventure.reminders.snooze(work,id,day,utcNow())){toast("Cannot snooze",now);feedback(Effect::Error);return;}work.changed();dirty=true;bool saved=savePet("snooze");feedback(saved?Effect::Click:Effect::Error);}else feedback(i==0?Effect::Click:Effect::Soft);reminderId=-1;reminderText[0]=0;if(prefsOK)prefs.remove("reminder-id");if(i==0){Page dest=habit?Page::Habits:Page::Tasks;unsigned ordinal=0;for(unsigned k=0;k<slot;k++)if(habit?work.habits[k].title[0]:work.tasks[k].title[0])++ordinal;nav.enter(Page::Home,now);nav.push(dest,now,ordinal);}else nav.enter(Page::Home,now);return;}
+    if(page==Page::Reminder){int id=reminderId;bool habit=id>=int(WORK_SLOTS);unsigned slot=id<0?WORK_SLOTS:unsigned(id)%WORK_SLOTS;if(!adventure.reminders.pending(work,habit,slot,day)){clearPendingReminder();nav.enter(Page::Home,now);feedback(Effect::Soft);return;}if(i==1){if(!prefsOK||!adventure.reminders.snooze(work,id,day,utcNow())){toast("Cannot snooze",now);feedback(Effect::Error);return;}work.changed();dirty=true;bool saved=savePet("snooze");feedback(saved?Effect::Click:Effect::Error);}else feedback(i==0?Effect::Click:Effect::Soft);clearPendingReminder();if(i==0){Page dest=habit?Page::Habits:Page::Tasks;unsigned ordinal=0;for(unsigned k=0;k<slot;k++)if(habit?work.habits[k].title[0]:work.tasks[k].title[0])++ordinal;nav.enter(Page::Home,now);nav.push(dest,now,ordinal);}else nav.enter(Page::Home,now);return;}
     if(page==Page::Root){nav.push(LAUNCH[i],now);feedback(Effect::Click);return;}
     unsigned groupSize=0;const Page* children=groupItems(page,groupSize);if(children&&i<groupSize){Page dest=children[i];nav.push(dest,now,dest==Page::Focus&&!work.focusDeadline&&!work.focusPaused?2:0);feedback(Effect::Click);return;}
     if(page==Page::Care){static const Action a[]={Action::Feed,Action::Pet,Action::Play,Action::Rest};if(applyAction(a[i],now))nav.enter(Page::Home,now);else toast("Give bunny a moment",now);return;}
