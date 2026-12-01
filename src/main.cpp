@@ -1021,6 +1021,7 @@ void executeMenu(Page page,unsigned i,uint32_t now,bool confirmed=false){
         workFeedback.page=page;workFeedback.slot=i;workFeedback.at=millis();
         workFeedback.from=oldProgress;workFeedback.to=page==Page::Habits?work.habits[i].progress:1;
         workFeedback.completed=checklistState(work,page==Page::Habits,i)==CheckState::Done;
+        if(workFeedback.completed)life.workComplete(page==Page::Habits,millis());
         workFeedback.coins=pet.coins-coins;workFeedback.xp=pet.xp-xp;
         if(!dirty&&!saveFault&&workFeedback.completed){char reward[26];if(workFeedback.coins||workFeedback.xp)snprintf(reward,sizeof(reward),"+%lu coins +%lu XP",(unsigned long)workFeedback.coins,(unsigned long)workFeedback.xp);else snprintf(reward,sizeof(reward),"Nicely done!");toast(reward,millis());}
         else if(!dirty&&!saveFault)toast("Progress saved",millis());
