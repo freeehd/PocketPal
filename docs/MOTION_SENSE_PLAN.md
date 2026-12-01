@@ -1,0 +1,116 @@
+# PocketPal motion-first interaction and productivity implementation plan
+
+## Product intent
+PocketPal is a desktop buddy and focus helper. Productivity is the primary value; companionship makes the experience feel alive, while discovery and play remain optional. The device must remain useful without being picked up. Physical interaction should make common actions quicker and more delightful, never mandatory.
+
+## Existing foundation to preserve
+- ESP32-C3, SH1106 128x64 OLED, existing U8g2 renderer and 60 Hz frame cadence.
+- Existing button and FSR input paths.
+- Existing rabbit sprite library, Life animation/state system, Burrow scene and ambient behaviour.
+- Existing productivity model (tasks, habits, focus sessions, streaks/rewards), SmartReminders and weather service.
+- Existing Safari companion and API endpoints for productivity, weather, state and haptics.
+- Existing V8 persistence format. Do not alter or invalidate it for motion preferences.
+- Existing haptic task and queue ownership. Do not drive the actuator from the render loop.
+
+## Experience architecture
+Three layers:
+1. **Productivity:** Today, focus, tasks, habits, reminders and progress.
+2. **Companionship:** rabbit reactions, ambient Burrow, presence and tactile feedback.
+3. **Discovery:** optional play and exploration, never a prerequisite for productivity.
+
+The Burrow remains the glanceable home/dashboard: clock and weather, rabbit/environment, and one useful productivity footer. The footer adapts to the current state: next incomplete task, workload count, focus countdown/paused state, actionable reminder, or all-clear. The existing task model has no due date or priority; until those are introduced, choose the first incomplete task in the current task order rather than inventing urgency.
+
+## Navigation direction
+Retain the existing four-destination launcher structure while making the information hierarchy productivity-first:
+- **Today:** Focus, Tasks, Habits, Progress (existing quest/progress features).
+- **Companion:** rabbit personality, care and stats.
+- **Explore:** optional garden, adventures and collections.
+- **Device:** settings, network and feedback.
+
+The exact menu migration should be done against the current renderer and route handlers, preserving deep links and existing web management.
+
+## Motion hardware and safety
+- GY-521 / MPU6050 shares the existing I2C bus with the OLED on GPIO8 SDA and GPIO9 SCL. Do not initialize a second bus or reinitialize Wire after the display.
+- Sensor is optional. A missing or failing MPU6050 must not affect boot, OLED, button, FSR, Wi-Fi or productivity.
+- MPU6050 provides accelerometer and gyroscope only: no compass heading and no reliable absolute yaw. Use gravity-vector tilt and short-window gyro rates; never integrate gyro indefinitely.
+- Taps/knocks are inferred from acceleration transients, not detected by a dedicated touch sensor.
+- GPIO8/9 may be ESP32-C3 strapping pins; verify cold boot with the sensor attached.
+- Keep sensor reads bounded and non-blocking from the UI's perspective. Never delay in render paths.
+- Gesture recognition emits semantic events. Navigation, productivity and Life must not consume raw sensor values.
+- Motion can browse, preview, wake, or change a setup value. It must never finish a task/habit, dismiss a reminder, cancel focus, or commit a destructive action without deliberate button confirmation.
+- During active focus, suppress ordinary motion navigation. Only explicitly configured quiet/presence behaviour may remain active.
+
+## Gesture vocabulary and rollout
+### v1 (reliability first)
+- Pickup / lift: wake the companion and surface a compact Today view.
+- Put down / settle: return to ambient Burrow after a stable desk-rest period.
+- Left/right tilt: browse the current safe carousel.
+- Forward tilt: preview the selected item/context.
+- Sustained inverted orientation: quiet display / quiet mode toggle with clear visual feedback.
+- Double tap: contextual open/acknowledgement only where the action is non-destructive.
+- Gentle shake: optional rabbit reaction or shuffle a suggestion; never mutate work.
+
+### v1.5 (after physical tuning)
+- Focus duration dial using tilt, with 5-minute increments; button starts the session.
+- Short rotational flick to move between contextual views (gyro rate, not compass heading).
+- Desk knock wake and gentle rocking.
+- Better pickup/put-down confidence based on stable desk baseline and movement transitions.
+
+### v2 (experimental)
+- User-configurable gesture mapping and sensitivity.
+- Gesture sequences and circular motion only after false-positive data is collected.
+
+## Contextual behaviour
+- **Today:** tilt to browse incomplete tasks/habits; forward tilt previews; button confirms/open; shake may shuffle a suggestion.
+- **Habits:** browse and preview progress; button confirms any progress/completion.
+- **Focus setup:** tilt adjusts duration before starting; button starts. Active focus ignores ordinary navigation gestures.
+- **Reminders:** motion may preview/open the reminder; snooze/dismiss requires explicit button action.
+- **Companion:** pickup makes the rabbit notice; slow rocking can look curious; a shake can trigger a brief surprised reaction; put-down settles the rabbit. No guilt, shame or care penalties.
+
+## Sensor pipeline
+1. Read raw accelerometer and gyro from MPU6050 at approximately 50–100 Hz.
+2. Calibrate offsets and estimate gravity with a low-pass filter.
+3. Derive relative tilt from the gravity vector; use gyro only for short-lived angular velocity.
+4. Detect transient tap peaks and alternating shake peaks with cooldowns.
+5. Classify stable semantic events with hysteresis, minimum duration and a neutral re-arm zone.
+6. Send semantic events to a context gate; do not couple raw sampling to rendering.
+7. Record diagnostic counters for sensor errors and recognized events, but do not persist raw motion streams.
+
+Initial thresholds are provisional and must be tuned on the actual enclosure. Begin with conservative tilt (about 12–15 degrees), neutral re-arm (about 7 degrees), and sustained-state windows. Do not enable aggressive tap/knock recognition until mounting has been physically tested.
+
+## Companion and feedback
+Use the existing Life system and sprite clips. Add semantic reactions for pickup, put-down, task/habit completion, focus start/pause/completion, reminder arrival and weather changes. Keep reactions brief and avoid artificial guilt or persisted emotion states.
+
+Use existing HapticEngine effects for navigation, selection, home, focus, reminder and completion. Do not simply increase PWM values: first verify actuator type, mounting, supply, mechanical coupling and the current servo-style 50 Hz driver. Preserve the existing dedicated haptic task and focus/quiet gating.
+
+## Reminders and dashboard
+Review SmartReminders delivery so reminders are queued even when the user is inside another page. Do not interrupt active focus with routine reminders; defer them and surface a compact pending indicator. The current home-only reminder delivery gate is a known integration point to inspect. The dashboard should show the next useful item without requiring navigation.
+
+## Safari companion responsibilities
+The device remains glanceable and tactile. Safari remains the management/control centre for creating and editing tasks, configuring habits and schedules, reviewing history, and changing settings. Do not duplicate the full web management interface on the OLED.
+
+## Persistence and compatibility
+- Keep the existing V8 save codec unchanged.
+- Store sensor calibration and motion preferences separately in Preferences (new versioned namespace/key set such as motion-v1).
+- Defaults must be safe and conservative.
+- If sensor initialization fails, fall back to existing button/FSR controls without changing saved productivity state.
+
+## Implementation sequence
+1. **Foundation:** optional MPU6050 driver, bounded sampling, filtering, calibration/status, semantic gesture event API, unit/native tests.
+2. **Safe integration:** pickup/put-down and tilt browse/preview behind context gates; button remains the confirmation path.
+3. **Contextual productivity:** Today dashboard footer, reminder queue delivery independent of current page, focus suppression and reminder deferral.
+4. **Companion reactions:** wire semantic events into existing Life clips and distinct haptic feedback.
+5. **Focus dial and advanced gestures:** only after on-device false-positive and usability testing.
+6. **Navigation and web alignment:** reorganize launcher destinations and keep Safari as the management centre.
+7. **Validation:** native tests, firmware build, browser checks, cold boot with sensor attached, sensor-absent boot, I2C coexistence, OLED frame timing, focus/reminder regression, physical threshold tuning.
+
+## Acceptance criteria
+- Boots and runs with or without the GY-521 attached.
+- OLED and MPU6050 share one I2C bus with no display regressions.
+- Existing button and FSR interactions remain fully functional.
+- No raw sensor handling in render code and no blocking delays in the main frame loop.
+- Tilt browsing is stable, has neutral hysteresis and cooldowns.
+- No motion gesture can silently commit work or destructive actions.
+- Active focus is not disrupted by incidental movement.
+- V8 saves remain readable and unchanged.
+- Physical tuning and hardware-dependent behaviours are clearly marked as unverified until tested on the device.
