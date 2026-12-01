@@ -110,6 +110,7 @@ The device remains glanceable and tactile. Safari remains the management/control
 - [x] Safari productivity state exposes the pending reminder until it is handled.
 - [x] OLED Help includes a motion gesture hint.
 - [x] Focus setup is presented as a dedicated duration dial; left/right tilt selects a preset, forward tilt previews it, and only the physical button starts the session.
+- [x] Focus completion has a distinct companion celebration using the existing Play/Binky activity instead of the generic greeting reaction. Focus start/resume already switches the rabbit into its reading activity through the existing Life focus state.
 
 Not yet verified: firmware compilation, sensor calibration persistence, physical false-positive rates, enclosure-specific tap/shake thresholds, cold boot with the sensor attached, and haptic actuator strength.
 
@@ -117,7 +118,7 @@ Not yet verified: firmware compilation, sensor calibration persistence, physical
 1. **Foundation:** optional MPU6050 driver, bounded sampling, filtering, calibration/status, semantic gesture event API, unit/native tests.
 2. **Safe integration:** pickup/put-down and tilt browse/preview behind context gates; button remains the confirmation path.
 3. **Contextual productivity:** Today dashboard footer, reminder queue delivery independent of current page, focus suppression and reminder deferral.
-4. **Companion reactions:** wire semantic events into existing Life clips and distinct haptic feedback.
+4. **Companion reactions:** focus reading and a distinct completion celebration are wired into existing Life clips; continue with pickup/put-down polish, pause feedback and task/habit completion reactions.
 5. **Focus dial and advanced gestures:** initial preset-based dial is implemented; validate on-device before adding custom increments, rotation, or gesture sequences.
 6. **Navigation and web alignment:** reorganize launcher destinations and keep Safari as the management centre.
 7. **Validation:** native tests, firmware build, browser checks, cold boot with sensor attached, sensor-absent boot, I2C coexistence, OLED frame timing, focus/reminder regression, physical threshold tuning.
