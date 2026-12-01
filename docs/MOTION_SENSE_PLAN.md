@@ -87,7 +87,7 @@ Use existing HapticEngine effects for navigation, selection, home, focus, remind
 ## Reminders and dashboard
 The first implementation checks SmartReminders regardless of the current navigation page. It does not interrupt an active focus session. A due reminder remains pending until opened, snoozed, dismissed or invalidated; the Burrow keeps the rabbit visible and presents a compact reminder cue in its footer, while other OLED pages show a pending indicator. Its presentation ID is stored in a separate Preferences key and restored after reboot, without changing the V8 save codec. Safari's productivity API exposes the pending reminder until it is handled.
 
-The Burrow footer prioritizes a pending reminder, paused focus, adventure return, the first incomplete task in task order, the first scheduled incomplete habit, and finally an all-clear / ready message. A compact progress bar and done/total count provide a workload snapshot. This intentionally does not imply due dates or task priorities that the current model does not store.
+The Burrow footer prioritizes a pending reminder, paused focus, adventure return, the first incomplete task in task order, the first scheduled incomplete habit, and finally an all-clear / ready message. Its progress bar and done/total count combine incomplete tasks with habits scheduled for the current day; task totals are not mislabeled as habit-only quest progress. The Today launcher destination opens a compact overview with combined completion, task/habit counts, focus or reminder state, the next incomplete item, and a highlighted shortcut among Focus, Habits, Tasks and Quests. This intentionally does not imply due dates or task priorities that the current model does not store.
 
 The launcher is productivity-first: Today is the first destination and opens Focus, Habits, Tasks and Quests; Buddy contains care, stats and the optional memory game; Explore groups world activities and optional rewards; Device holds settings, network, animation preview and help. Launcher tiles include concise live context rather than generic labels. Home tilt-right opens Today at Focus; tilt-left opens Today at Tasks. Picking up the device is never required for ordinary productivity work.
 
@@ -108,7 +108,8 @@ The device remains glanceable and tactile. Safari remains the management/control
 - [x] Contextual Today entry from the Burrow; forward tilt opens navigation destinations or previews action/list content without executing it; backward tilt returns safely.
 - [x] Active and paused focus suppresses motion navigation.
 - [x] Reminder delivery no longer depends on the Home page; a due reminder remains queued until opened, snoozed, dismissed or invalidated, and its presentation state is restored after reboot from a separate Preferences key. Routine reminders are deferred during active focus.
-- [x] Burrow dashboard surfaces progress and contextual status without covering the rabbit; reminders and paused focus take priority over the next task/habit.
+- [x] Burrow dashboard surfaces combined task + scheduled-habit progress and contextual status without covering the rabbit; reminders and paused focus take priority over the next task/habit.
+- [x] Today opens a compact OLED overview with combined completion, task/habit counts, reminder/focus state, next incomplete item and a selected shortcut into Focus, Habits, Tasks or Quests.
 - [x] Launcher reordered around the user's day: Today first, Buddy second, optional Explore third, Device fourth. Live tile details expose today's completion, buddy activity and adventure state.
 - [x] Home tilt-right opens Today at Focus; tilt-left opens Today at Tasks.
 - [x] Safari productivity state exposes the pending reminder until it is handled.
@@ -127,10 +128,10 @@ Not yet verified: firmware compilation, sensor calibration persistence, physical
 2. **Safe integration:** pickup/put-down and tilt browse/preview behind context gates; button remains the confirmation path.
 3. **Contextual productivity:** Today dashboard footer, reminder queue delivery independent of current page, focus suppression and reminder deferral.
 4. **Companion reactions:** focus reading, pause, completion, task completion, habit completion and calm reminder attention are wired into existing Life activities; continue with pickup/put-down polish.
-5. **Burrow dashboard:** compact progress and contextual footer implemented; validate legibility and information priority on the physical 128×64 OLED.
+5. **Burrow and Today dashboards:** compact Burrow footer and Today overview implemented; validate legibility and information priority on the physical 128×64 OLED.
 6. **Focus dial and advanced gestures:** initial preset-based dial is implemented; validate on-device before adding custom increments, rotation, or gesture sequences.
-6. **Navigation and web alignment:** launcher now prioritizes Today and separates Buddy from optional Explore; continue by validating navigation ergonomics and keeping Safari as the management centre.
-7. **Validation:** native tests, firmware build, browser checks, cold boot with sensor attached, sensor-absent boot, I2C coexistence, OLED frame timing, focus/reminder regression, physical threshold tuning.
+7. **Navigation and web alignment:** launcher now prioritizes Today and separates Buddy from optional Explore; validate navigation ergonomics and keep Safari as the management centre.
+8. **Validation:** native tests, firmware build, browser checks, cold boot with sensor attached, sensor-absent boot, I2C coexistence, OLED frame timing, focus/reminder regression, physical threshold tuning.
 
 ## Acceptance criteria
 - Boots and runs with or without the GY-521 attached.
