@@ -51,7 +51,8 @@ The exact menu migration should be done against the current renderer and route h
 - Gentle shake: optional rabbit reaction or shuffle a suggestion; never mutate work.
 
 ### v1.5 (after physical tuning)
-- Focus duration dial using tilt, with 5-minute increments; button starts the session.
+- [x] Focus duration selector using left/right tilt across the existing 5, 15, 25, 45 and 60 minute presets; forward tilt previews the selection; the physical button starts the session.
+- [ ] Custom 5-minute increments beyond the current presets.
 - Short rotational flick to move between contextual views (gyro rate, not compass heading).
 - Desk knock wake and gentle rocking.
 - Better pickup/put-down confidence based on stable desk baseline and movement transitions.
@@ -108,6 +109,7 @@ The device remains glanceable and tactile. Safari remains the management/control
 - [x] Burrow footer surfaces the first incomplete task, otherwise the first incomplete scheduled habit; paused focus takes priority.
 - [x] Safari productivity state exposes the pending reminder until it is handled.
 - [x] OLED Help includes a motion gesture hint.
+- [x] Focus setup is presented as a dedicated duration dial; left/right tilt selects a preset, forward tilt previews it, and only the physical button starts the session.
 
 Not yet verified: firmware compilation, sensor calibration persistence, physical false-positive rates, enclosure-specific tap/shake thresholds, cold boot with the sensor attached, and haptic actuator strength.
 
@@ -116,7 +118,7 @@ Not yet verified: firmware compilation, sensor calibration persistence, physical
 2. **Safe integration:** pickup/put-down and tilt browse/preview behind context gates; button remains the confirmation path.
 3. **Contextual productivity:** Today dashboard footer, reminder queue delivery independent of current page, focus suppression and reminder deferral.
 4. **Companion reactions:** wire semantic events into existing Life clips and distinct haptic feedback.
-5. **Focus dial and advanced gestures:** only after on-device false-positive and usability testing.
+5. **Focus dial and advanced gestures:** initial preset-based dial is implemented; validate on-device before adding custom increments, rotation, or gesture sequences.
 6. **Navigation and web alignment:** reorganize launcher destinations and keep Safari as the management centre.
 7. **Validation:** native tests, firmware build, browser checks, cold boot with sensor attached, sensor-absent boot, I2C coexistence, OLED frame timing, focus/reminder regression, physical threshold tuning.
 
