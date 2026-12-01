@@ -113,6 +113,8 @@ The device remains glanceable and tactile. Safari remains the management/control
 - [x] Focus completion has a distinct companion celebration using the existing Play/Binky activity instead of the generic greeting reaction. Focus start/resume already switches the rabbit into its reading activity through the existing Life focus state.
 - [x] Focus pause has its own one-shot look-up reaction; resuming returns the rabbit to reading without replaying the pause animation.
 - [x] Completed tasks and fully completed habits trigger short, distinct companion reactions from both OLED and Safari productivity actions. Partial habit progress does not trigger a completion celebration.
+- [x] A newly due reminder triggers one calm listening-pose attention cue and the existing reminder feedback; a reminder restored after reboot gets the visual companion cue without replaying a boot-time haptic.
+- [x] Reminder delivery is not started in the same clock tick as focus completion, avoiding competing celebration and reminder reactions.
 
 Not yet verified: firmware compilation, sensor calibration persistence, physical false-positive rates, enclosure-specific tap/shake thresholds, cold boot with the sensor attached, and haptic actuator strength.
 
@@ -120,7 +122,7 @@ Not yet verified: firmware compilation, sensor calibration persistence, physical
 1. **Foundation:** optional MPU6050 driver, bounded sampling, filtering, calibration/status, semantic gesture event API, unit/native tests.
 2. **Safe integration:** pickup/put-down and tilt browse/preview behind context gates; button remains the confirmation path.
 3. **Contextual productivity:** Today dashboard footer, reminder queue delivery independent of current page, focus suppression and reminder deferral.
-4. **Companion reactions:** focus reading, pause, completion, task completion and habit completion are wired into existing Life activities; continue with pickup/put-down polish and reminder personality.
+4. **Companion reactions:** focus reading, pause, completion, task completion, habit completion and calm reminder attention are wired into existing Life activities; continue with pickup/put-down polish.
 5. **Focus dial and advanced gestures:** initial preset-based dial is implemented; validate on-device before adding custom increments, rotation, or gesture sequences.
 6. **Navigation and web alignment:** reorganize launcher destinations and keep Safari as the management centre.
 7. **Validation:** native tests, firmware build, browser checks, cold boot with sensor attached, sensor-absent boot, I2C coexistence, OLED frame timing, focus/reminder regression, physical threshold tuning.
