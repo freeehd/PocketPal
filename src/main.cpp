@@ -531,13 +531,24 @@ void tickWork(){
     life.setFocus(work.focusDeadline!=0,millis());
     if(finished){changed=true;life.greet(millis());}
     uint32_t now=millis(),utc=utcNow();bool reminderFired=false;
+    // Restore the visible reminder from a separate preference key. V8 remains unchanged.
+    if(reminderId<0&&d&&prefsOK&&prefs.isKey("reminder-id")){
+        int stored=prefs.getInt("reminder-id",-1);
+        if(stored>=0&&stored<int(2*WORK_SLOTS)&&adventure.reminders.pending(work,stored>=int(WORK_SLOTS),unsigned(stored)%WORK_SLOTS,d)){
+            reminderId=stored;
+            std::strncpy(reminderText,stored>=int(WORK_SLOTS)?work.habits[stored-WORK_SLOTS].title:work.tasks[stored].title,TITLE_SIZE);
+            reminderText[TITLE_SIZE-1]=0;reminderAt=now;lastReminderShown=now?now:1;
+        }else prefs.remove("reminder-id");
+    }
     // Keep a due reminder queued until the user opens, snoozes or dismisses it.
     // Navigation away from Home must not discard it; active focus defers delivery.
-    if(reminderId>=0&&(!adventure.reminders.pending(work,reminderId>=int(WORK_SLOTS),unsigned(reminderId)%WORK_SLOTS,d)||strcmp(reminderText,reminderId>=int(WORK_SLOTS)?work.habits[reminderId-WORK_SLOTS].title:work.tasks[reminderId].title))){reminderId=-1;reminderText[0]=0;}
+    if(reminderId>=0&&(!adventure.reminders.pending(work,reminderId>=int(WORK_SLOTS),unsigned(reminderId)%WORK_SLOTS,d)||strcmp(reminderText,reminderId>=int(WORK_SLOTS)?work.habits[reminderId-WORK_SLOTS].title:work.tasks[reminderId].title))){
+        reminderId=-1;reminderText[0]=0;if(prefsOK)prefs.remove("reminder-id");
+    }
     if(!setupMode&&!work.focusDeadline&&utc&&pet.zoneSet&&reminderId<0&&(!lastReminderShown||uint32_t(now-lastReminderShown)>=60000)){
         unsigned minute=unsigned((int64_t(utc)/60+pet.utcOffset)%1440);
         int i=adventure.reminders.next(work,d,minute,utc);
-        if(i>=0){reminderId=i;lastReminderShown=now?now:1;std::strncpy(reminderText,i>=int(WORK_SLOTS)?work.habits[i-WORK_SLOTS].title:work.tasks[i].title,TITLE_SIZE);reminderAt=now;work.changed();changed=true;reminderFired=true;Serial.printf("[reminder] %s\n",reminderText);}
+        if(i>=0){reminderId=i;lastReminderShown=now?now:1;std::strncpy(reminderText,i>=int(WORK_SLOTS)?work.habits[i-WORK_SLOTS].title:work.tasks[i].title,TITLE_SIZE);reminderText[TITLE_SIZE-1]=0;reminderAt=now;if(prefsOK)prefs.putInt("reminder-id",i);work.changed();changed=true;reminderFired=true;Serial.printf("[reminder] %s\n",reminderText);}
     }
     if(changed){dirty=true;bool saved=savePet("productivity-clock");if(finished)feedback(saved?Effect::FocusDone:Effect::Error,FeedbackSource::Ambient,saved?"Focus complete!":"Focus save pending");else if(reminderFired&&saved)feedback(Effect::Reminder,FeedbackSource::Ambient,reminderText);}
     static bool clockSeen=false;static uint32_t tripSeen=0,fishSeen=0,plotSeen[PLOTS]={};
@@ -957,7 +968,7 @@ void executeMenu(Page page,unsigned i,uint32_t now,bool confirmed=false){
     if(page==Page::Habits||page==Page::Tasks){i=listSlot(page,i);if(i==WORK_SLOTS)return;}
     const uint32_t before=work.revision,coins=pet.coins,xp=pet.xp,day=localDay();bool ok=false;
     uint32_t oldProgress=page==Page::Habits?work.habits[i].progress:0;
-    if(page==Page::Reminder){int id=reminderId;bool habit=id>=int(WORK_SLOTS);unsigned slot=id<0?WORK_SLOTS:unsigned(id)%WORK_SLOTS;if(!adventure.reminders.pending(work,habit,slot,day)){reminderId=-1;reminderText[0]=0;nav.enter(Page::Home,now);feedback(Effect::Soft);return;}if(i==1){if(!prefsOK||!adventure.reminders.snooze(work,id,day,utcNow())){toast("Cannot snooze",now);feedback(Effect::Error);return;}work.changed();dirty=true;bool saved=savePet("snooze");feedback(saved?Effect::Click:Effect::Error);}else feedback(i==0?Effect::Click:Effect::Soft);reminderId=-1;reminderText[0]=0;if(i==0){Page dest=habit?Page::Habits:Page::Tasks;unsigned ordinal=0;for(unsigned k=0;k<slot;k++)if(habit?work.habits[k].title[0]:work.tasks[k].title[0])++ordinal;nav.enter(Page::Home,now);nav.push(dest,now,ordinal);}else nav.enter(Page::Home,now);return;}
+    if(page==Page::Reminder){int id=reminderId;bool habit=id>=int(WORK_SLOTS);unsigned slot=id<0?WORK_SLOTS:unsigned(id)%WORK_SLOTS;if(!adventure.reminders.pending(work,habit,slot,day)){reminderId=-1;reminderText[0]=0;if(prefsOK)prefs.remove("reminder-id");nav.enter(Page::Home,now);feedback(Effect::Soft);return;}if(i==1){if(!prefsOK||!adventure.reminders.snooze(work,id,day,utcNow())){toast("Cannot snooze",now);feedback(Effect::Error);return;}work.changed();dirty=true;bool saved=savePet("snooze");feedback(saved?Effect::Click:Effect::Error);}else feedback(i==0?Effect::Click:Effect::Soft);reminderId=-1;reminderText[0]=0;if(prefsOK)prefs.remove("reminder-id");if(i==0){Page dest=habit?Page::Habits:Page::Tasks;unsigned ordinal=0;for(unsigned k=0;k<slot;k++)if(habit?work.habits[k].title[0]:work.tasks[k].title[0])++ordinal;nav.enter(Page::Home,now);nav.push(dest,now,ordinal);}else nav.enter(Page::Home,now);return;}
     if(page==Page::Root){nav.push(LAUNCH[i],now);feedback(Effect::Click);return;}
     unsigned groupSize=0;const Page* children=groupItems(page,groupSize);if(children&&i<groupSize){Page dest=children[i];nav.push(dest,now,dest==Page::Focus&&!work.focusDeadline&&!work.focusPaused?2:0);feedback(Effect::Click);return;}
     if(page==Page::Care){static const Action a[]={Action::Feed,Action::Pet,Action::Play,Action::Rest};if(applyAction(a[i],now))nav.enter(Page::Home,now);else toast("Give bunny a moment",now);return;}
