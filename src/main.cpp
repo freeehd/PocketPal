@@ -725,7 +725,7 @@ unsigned todayHabitDone(){unsigned n=0;if(!work.day)return 0;for(const auto& h:w
 unsigned todayWorkTotal(){return todayTaskCount()+todayHabitCount();}
 unsigned todayWorkDone(){return todayTaskDone()+todayHabitDone();}
 const char* SHOP_NAMES[]={"Cozy lamp","Bookshelf","Flower pot"};
-const unsigned FOCUS_PRESETS[]={5,15,25,45,60};
+inline unsigned focusMinutesForIndex(unsigned index){return (index+1)*5;}
 char toastText[26]={};uint32_t toastAt=0,confirmRevision=0;
 Page confirmPage=Page::Home;uint8_t confirmIndex=0;
 uint32_t shownRevision=0;Page shownPage=Page::Home;uint8_t shownIndex=0;
@@ -733,7 +733,7 @@ struct WorkFeedback {Page page=Page::Home;unsigned slot=WORK_SLOTS;uint32_t at=0
 void toast(const char* text,uint32_t now){snprintf(toastText,sizeof(toastText),"%s",text);toastAt=now;}
 unsigned menuCount(Page page){
     unsigned n=0;if(groupItems(page,n))return n;
-    switch(page){case Page::Root:return 4;case Page::Care:return 4;case Page::Focus:return work.focusDeadline||work.focusPaused?2:5;
+    switch(page){case Page::Root:return 4;case Page::Care:return 4;case Page::Focus:return work.focusDeadline||work.focusPaused?2:24;
     case Page::Habits:case Page::Tasks:return listCount(page);case Page::Quests:return 2;case Page::World:return adventure.active()?1:LOCATIONS;case Page::Bag:return ITEMS;case Page::Shop:return 3;case Page::Settings:return 4;case Page::Haptics:return 4;case Page::Reminder:return 3;case Page::Stats:return 1;case Page::Network:return 2;case Page::Studio:return uint8_t(Clip::Count);case Page::Help:return 4;case Page::Confirm:return 2;case Page::Garden:return 4;case Page::Craft:return RECIPES;case Page::Fishing:return 1;case Page::Aquarium:return 1;case Page::Games:return adventure.gamePhase==2?4:1;default:return 1;}
 }
 const char* pageName(Page page){for(unsigned i=0;i<4;i++)if(LAUNCH[i]==page)return LAUNCH_NAMES[i];for(unsigned i=0;i<sizeof(ROOT_PAGES)/sizeof(ROOT_PAGES[0]);i++)if(ROOT_PAGES[i]==page)return ROOT_NAMES[i];return page==Page::Root?"PocketPal":page==Page::Confirm?"Are you sure?":page==Page::Reminder?"Reminder":"PocketPal";}
@@ -750,7 +750,7 @@ MenuCard card(Page page,unsigned i){
         else snprintf(c.detail,sizeof(c.detail),"Device preferences");
         break;
     case Page::Care:{const char* titles[]={"Feed","Pet","Play","Rest"};const char* hints[]={"A little snack","A little love","Let's have fun","Time to relax"};snprintf(c.title,sizeof(c.title),"%s",titles[i]);snprintf(c.detail,sizeof(c.detail),"%s",hints[i]);c.icon=0;break;}
-    case Page::Focus:c.icon=1;if(work.focusDeadline||work.focusPaused){snprintf(c.title,sizeof(c.title),"%s",i?"Cancel session":work.focusDeadline?"Pause session":"Resume session");uint32_t now=utcNow(),r=work.focusPaused?work.focusPaused:now&&work.focusDeadline>now?work.focusDeadline-now:0;snprintf(c.detail,sizeof(c.detail),"%lu:%02lu remaining",(unsigned long)(r/60),(unsigned long)(r%60));}else{snprintf(c.title,sizeof(c.title),"%u minute focus",FOCUS_PRESETS[i]);snprintf(c.detail,sizeof(c.detail),"Read with your rabbit");}break;
+    case Page::Focus:c.icon=1;if(work.focusDeadline||work.focusPaused){snprintf(c.title,sizeof(c.title),"%s",i?"Cancel session":work.focusDeadline?"Pause session":"Resume session");uint32_t now=utcNow(),r=work.focusPaused?work.focusPaused:now&&work.focusDeadline>now?work.focusDeadline-now:0;snprintf(c.detail,sizeof(c.detail),"%lu:%02lu remaining",(unsigned long)(r/60),(unsigned long)(r%60));}else{snprintf(c.title,sizeof(c.title),"%u minute focus",focusMinutesForIndex(i));snprintf(c.detail,sizeof(c.detail),"Read with your rabbit");}break;
     case Page::Quests:c.icon=4;snprintf(c.title,sizeof(c.title),"%s",i?"Weekly quest":"Daily quest");if(i)snprintf(c.detail,sizeof(c.detail),"%u/5 %s",unsigned(work.weeklyDays),work.weeklyClaimed?"claimed":"+100 coins");else snprintf(c.detail,sizeof(c.detail),"%u/%u %s",work.done(),work.due(),work.questClaimed?"claimed":"+40 coins");break;
     case Page::World:c.icon=5;if(adventure.active()){snprintf(c.title,sizeof(c.title),"%s",locationName(adventure.destination));if(adventure.ready(utcNow()))snprintf(c.detail,sizeof(c.detail),"2x collect loot!");else snprintf(c.detail,sizeof(c.detail),"Exploring... %lu min",(unsigned long)(utcNow()?(adventure.deadline-utcNow()+59)/60:0));}else{snprintf(c.title,sizeof(c.title),"%s",locationName(i));snprintf(c.detail,sizeof(c.detail),"%lu min / +%lu coins",(unsigned long)tripMinutes(i),(unsigned long)tripCoins(i));}break;
     case Page::Bag:c.icon=6;snprintf(c.title,sizeof(c.title),"%s",itemName(i));snprintf(c.detail,sizeof(c.detail),"%u collected",unsigned(adventure.items[i]));break;
@@ -1015,7 +1015,7 @@ void drawNavigation(uint32_t now){
     }else if(nav.page==Page::Focus&&!work.focusDeadline&&!work.focusPaused){
         // Focus setup doubles as a physical duration dial: tilt left/right to
         // choose a preset, tilt forward to preview, and use the button to start.
-        const unsigned minutes=FOCUS_PRESETS[nav.index<5?nav.index:0];
+        const unsigned minutes=focusMinutesForIndex(nav.index<24?nav.index:0);
         display.drawStr(4,18,"FOCUS DURATION");
         char duration[20];snprintf(duration,sizeof(duration),"%u",minutes);
         display.setFont(u8g2_font_logisoso24_tn);
@@ -1023,12 +1023,14 @@ void drawNavigation(uint32_t now){
         display.drawStr((128-width)/2,45,duration);
         display.setFont(u8g2_font_5x7_tr);
         display.drawStr(88,43,"MIN");
-        for(unsigned i=0;i<5;i++){
-            const int x=18+int(i)*23;
-            if(i==nav.index){display.drawRBox(x-7,49,15,5,2);}
-            else display.drawHLine(x-3,51,7);
+        // 24 evenly spaced stops represent every five-minute increment from
+        // 5 to 120 minutes. The selected stop is wider and filled.
+        for(unsigned i=0;i<24;i++){
+            const int x=5+int(i)*5;
+            if(i==nav.index)display.drawRBox(x-2,49,5,6,1);
+            else display.drawVLine(x,51,2);
         }
-        display.drawStr(2,63,"Tilt set  /  2x start");
+        display.drawStr(2,63,"Tilt +/-5m  /  2x start");
     }else if(nav.page==Page::Confirm){
         MenuCard c=card(nav.page,nav.index);fitText(3,21,122,c.detail);
         display.drawStr(3,31,"Choose then double tap");
@@ -1078,7 +1080,7 @@ void executeMenu(Page page,unsigned i,uint32_t now,bool confirmed=false){
     if(!confirmed&&((page==Page::Shop&&!(work.owned&(1<<i)))||(page==Page::Focus&&(work.focusDeadline||work.focusPaused)&&i==1)||(page==Page::World&&!adventure.active())||(page==Page::Craft&&!(adventure.crafted&(1u<<i))&&adventure.canCraft(i)))){confirmPage=page;confirmIndex=uint8_t(i);confirmRevision=work.revision;nav.confirm(now);feedback(Effect::Click);return;}
     const char* op="setting";
     switch(page){
-    case Page::Focus:op=(work.focusDeadline||work.focusPaused)?(i==1?"focusCancel":work.focusDeadline?"focusPause":"focusResume"):"focusStart";if(work.focusDeadline||work.focusPaused){if(i==1)ok=work.cancelFocus();else ok=work.focusDeadline?work.pauseFocus(utcNow()):work.resumeFocus(utcNow(),day);}else if(i<5&&!confirmed)ok=work.startFocus(utcNow(),day,FOCUS_PRESETS[i]);break;
+    case Page::Focus:op=(work.focusDeadline||work.focusPaused)?(i==1?"focusCancel":work.focusDeadline?"focusPause":"focusResume"):"focusStart";if(work.focusDeadline||work.focusPaused){if(i==1)ok=work.cancelFocus();else ok=work.focusDeadline?work.pauseFocus(utcNow()):work.resumeFocus(utcNow(),day);}else if(i<24&&!confirmed)ok=work.startFocus(utcNow(),day,focusMinutesForIndex(i));break;
     case Page::Habits:op="habitProgress";if(i<WORK_SLOTS){const Habit& h=work.habits[i];if(h.title[0]&&h.progress<h.target)ok=work.progressHabit(i,h.progress+1,day,pet);else if(checklistState(work,true,i)==CheckState::Done){toast("Already complete",now);feedback(Effect::Soft);return;}}break;
     case Page::Tasks:op="taskFinish";if(i<WORK_SLOTS)ok=work.finishTask(i,day,pet);break;
     case Page::Quests:op=i?"weeklyClaim":"questClaim";ok=i?work.claimWeekly(day,pet):work.claim(day,pet);break;
@@ -1238,7 +1240,7 @@ void loop(){
             // Focus duration is a preview-only physical dial. Starting a session
             // always requires the deliberate button confirmation.
             if(nav.page==Page::Focus&&!work.focusDeadline&&!work.focusPaused){
-                char preview[26];snprintf(preview,sizeof(preview),"%u min - button to start",FOCUS_PRESETS[nav.index<5?nav.index:0]);toast(preview,now);
+                char preview[26];snprintf(preview,sizeof(preview),"%u min - button to start",focusMinutesForIndex(nav.index<24?nav.index:0));toast(preview,now);
                 feedback(Effect::Click,FeedbackSource::Ambient);continue;
             }
             // Opening a destination is safe; action pages only show a preview.
