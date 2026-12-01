@@ -533,7 +533,7 @@ void tickWork(){
     bool changed=work.roll(d);if(changed)for(unsigned i=0;i<WORK_SLOTS;i++)adventure.reminders.clearHabit(i);
     const bool finished=work.finishFocus(utcNow(),d,pet);
     life.setFocus(work.focusDeadline!=0,millis());
-    if(finished){changed=true;life.greet(millis());}
+    if(finished){changed=true;life.focusComplete(millis());}
     uint32_t now=millis(),utc=utcNow();bool reminderFired=false;
     // Restore the visible reminder from a separate preference key. V8 remains unchanged.
     if(reminderId<0&&d&&prefsOK&&prefs.isKey("reminder-id")){
