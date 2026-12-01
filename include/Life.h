@@ -94,6 +94,11 @@ public:
         if(focusWanted)return;
         startActivity(habit?Activity::Cuddle:Activity::Play,now,habit?3000:4200,position(now));
     }
+    // A due reminder is a brief attention cue, never a persistent needy state.
+    void reminderDue(uint32_t now){
+        if(focusWanted)return;
+        startActivity(Activity::Curious,now,1700,position(now));
+    }
     void react(Action a,uint32_t now){
         if(focusWanted)return;
         // Care stats are applied by the caller immediately; finish airborne motion before changing pose.
