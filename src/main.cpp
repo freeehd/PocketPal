@@ -549,12 +549,12 @@ void tickWork(){
     if(reminderId>=0&&(!adventure.reminders.pending(work,reminderId>=int(WORK_SLOTS),unsigned(reminderId)%WORK_SLOTS,d)||strcmp(reminderText,reminderId>=int(WORK_SLOTS)?work.habits[reminderId-WORK_SLOTS].title:work.tasks[reminderId].title))){
         clearPendingReminder();
     }
-    if(!setupMode&&!work.focusDeadline&&utc&&pet.zoneSet&&reminderId<0&&(!lastReminderShown||uint32_t(now-lastReminderShown)>=60000)){
+    if(!setupMode&&!finished&&!work.focusDeadline&&utc&&pet.zoneSet&&reminderId<0&&(!lastReminderShown||uint32_t(now-lastReminderShown)>=60000)){
         unsigned minute=unsigned((int64_t(utc)/60+pet.utcOffset)%1440);
         int i=adventure.reminders.next(work,d,minute,utc);
         if(i>=0){reminderId=i;lastReminderShown=now?now:1;std::strncpy(reminderText,i>=int(WORK_SLOTS)?work.habits[i-WORK_SLOTS].title:work.tasks[i].title,TITLE_SIZE);reminderText[TITLE_SIZE-1]=0;reminderAt=now;if(prefsOK)prefs.putInt("reminder-id",i);work.changed();changed=true;reminderFired=true;Serial.printf("[reminder] %s\n",reminderText);}
     }
-    if(changed){dirty=true;bool saved=savePet("productivity-clock");if(finished)feedback(saved?Effect::FocusDone:Effect::Error,FeedbackSource::Ambient,saved?"Focus complete!":"Focus save pending");else if(reminderFired&&saved)feedback(Effect::Reminder,FeedbackSource::Ambient,reminderText);}
+    if(changed){dirty=true;bool saved=savePet("productivity-clock");if(finished)feedback(saved?Effect::FocusDone:Effect::Error,FeedbackSource::Ambient,saved?"Focus complete!":"Focus save pending");else if(reminderFired&&saved){life.reminderDue(millis());feedback(Effect::Reminder,FeedbackSource::Ambient,reminderText);}}
     static bool clockSeen=false;static uint32_t tripSeen=0,fishSeen=0,plotSeen[PLOTS]={};
     if(utc){if(clockSeen&&!setupMode){if(adventure.deadline&&utc>=adventure.deadline&&tripSeen!=adventure.deadline)feedback(Effect::Depart,FeedbackSource::Ambient,"Rabbit is back!");if(adventure.fishingDeadline&&utc>=adventure.fishingDeadline&&fishSeen!=adventure.fishingDeadline)feedback(Effect::Bite,FeedbackSource::Ambient,"A fish is biting!");for(unsigned i=0;i<PLOTS;i++)if(adventure.plots[i].deadline&&utc>=adventure.plots[i].deadline&&plotSeen[i]!=adventure.plots[i].deadline)feedback(Effect::Reminder,FeedbackSource::Ambient,"Carrots ready!");}
     tripSeen=adventure.deadline&&utc>=adventure.deadline?adventure.deadline:0;fishSeen=adventure.fishingDeadline&&utc>=adventure.fishingDeadline?adventure.fishingDeadline:0;for(unsigned i=0;i<PLOTS;i++)plotSeen[i]=adventure.plots[i].deadline&&utc>=adventure.plots[i].deadline?adventure.plots[i].deadline:0;clockSeen=true;}
