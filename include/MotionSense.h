@@ -128,21 +128,26 @@ private:
             flipped=false;emit(MotionEvent::Unflip,now);
         }
 
-        const int8_t next=(reading.roll>TiltEnterDeg)?1:
-            (reading.roll< -TiltEnterDeg)?-1:
-            (fabsf(reading.roll)<TiltExitDeg?0:tiltState);
-        if(next!=tiltState){
-            tiltState=next;
-            if(next==1)emit(MotionEvent::TiltRight,now);
-            else if(next==-1)emit(MotionEvent::TiltLeft,now);
-        }
-        const int8_t nextPitch=(reading.pitch>TiltEnterDeg)?1:
-            (reading.pitch< -TiltEnterDeg)?-1:
-            (fabsf(reading.pitch)<TiltExitDeg?0:pitchState);
-        if(nextPitch!=pitchState){
-            pitchState=nextPitch;
-            if(nextPitch==1)emit(MotionEvent::TiltBack,now);
-            else if(nextPitch==-1)emit(MotionEvent::TiltForward,now);
+        // Require a brief settled pose before translating orientation into
+        // navigation. Picking up or moving the enclosure must not browse menus.
+        const bool settled=stillSince&&uint32_t(now-stillSince)>=120;
+        if(settled){
+            const int8_t next=(reading.roll>TiltEnterDeg)?1:
+                (reading.roll< -TiltEnterDeg)?-1:
+                (fabsf(reading.roll)<TiltExitDeg?0:tiltState);
+            if(next!=tiltState){
+                tiltState=next;
+                if(next==1)emit(MotionEvent::TiltRight,now);
+                else if(next==-1)emit(MotionEvent::TiltLeft,now);
+            }
+            const int8_t nextPitch=(reading.pitch>TiltEnterDeg)?1:
+                (reading.pitch< -TiltEnterDeg)?-1:
+                (fabsf(reading.pitch)<TiltExitDeg?0:pitchState);
+            if(nextPitch!=pitchState){
+                pitchState=nextPitch;
+                if(nextPitch==1)emit(MotionEvent::TiltBack,now);
+                else if(nextPitch==-1)emit(MotionEvent::TiltForward,now);
+            }
         }
 
         // Acceleration transients approximate taps; enclosure tuning is mandatory.
