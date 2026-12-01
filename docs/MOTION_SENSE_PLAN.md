@@ -115,6 +115,7 @@ The device remains glanceable and tactile. Safari remains the management/control
 - [x] Safari productivity state exposes the pending reminder until it is handled.
 - [x] OLED Help includes a motion gesture hint.
 - [x] Focus setup is presented as a dedicated duration dial; left/right tilt selects any five-minute increment from 5 to 120 minutes, forward tilt previews it, and only the physical button starts the session.
+- [x] Safari task rows can start a focus session targeted at that task. The active/paused session exposes its task context in the productivity API and focus panel; removing the task or ending/cancelling the session clears the association. This context is intentionally runtime-only and does not alter the V8 save codec.
 - [x] Focus completion has a distinct companion celebration using the existing Play/Binky activity instead of the generic greeting reaction. Focus start/resume already switches the rabbit into its reading activity through the existing Life focus state.
 - [x] Focus pause has its own one-shot look-up reaction; resuming returns the rabbit to reading without replaying the pause animation.
 - [x] Completed tasks and fully completed habits trigger short, distinct companion reactions from both OLED and Safari productivity actions. Partial habit progress does not trigger a completion celebration.
