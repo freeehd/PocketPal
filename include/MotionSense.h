@@ -31,6 +31,8 @@ private:
     TwoWire* bus=nullptr;
     uint8_t address=Address;
     bool ready=false, calibrated=false, lifted=false, flipped=false, baselineSet=false;
+    uint8_t baselineSamples=0;
+    float baselineX=0, baselineY=0, baselineZ=0;
     uint8_t readErrors=0;
     uint32_t lastSample=0, lastEvent=0, stillSince=0, movementSince=0, lastMovementAt=0;
     float axBias=0, ayBias=0, azBias=0, gxBias=0, gyBias=0, gzBias=0;
@@ -82,10 +84,26 @@ private:
         if(norm>0.2f){gravX/=norm;gravY/=norm;gravZ/=norm;}
         const float rawRoll=atan2f(gravY,gravZ)*57.2957795f;
         const float rawPitch=atan2f(-gravX,sqrtf(gravY*gravY+gravZ*gravZ))*57.2957795f;
-        if(!baselineSet){baseRoll=rawRoll;basePitch=rawPitch;baselineSet=true;}
+        const float magnitude=sqrtf(s.ax*s.ax+s.ay*s.ay+s.az*s.az);
+        // Do not establish the neutral pose from a transient boot sample. Require
+        // 24 consecutive still samples (~480 ms at 50 Hz), otherwise restart.
+        if(!baselineSet){
+            const bool stationary=fabsf(magnitude-1.0f)<0.12f&&
+                fabsf(s.gx)<8.0f&&fabsf(s.gy)<8.0f&&fabsf(s.gz)<8.0f;
+            if(!stationary){baselineSamples=0;baselineX=baselineY=baselineZ=0;return;}
+            baselineX+=gravX;baselineY+=gravY;baselineZ+=gravZ;
+            if(++baselineSamples<24)return;
+            const float bx=baselineX/float(baselineSamples);
+            const float by=baselineY/float(baselineSamples);
+            const float bz=baselineZ/float(baselineSamples);
+            baseRoll=atan2f(by,bz)*57.2957795f;
+            basePitch=atan2f(-bx,sqrtf(by*by+bz*bz))*57.2957795f;
+            baselineSet=true;
+            stillSince=now;
+            return;
+        }
         reading.roll=rawRoll-baseRoll;
         reading.pitch=rawPitch-basePitch;
-        const float magnitude=sqrtf(s.ax*s.ax+s.ay*s.ay+s.az*s.az);
         const bool moving=fabsf(magnitude-1.0f)>0.22f||
             fabsf(s.gx)>45.0f||fabsf(s.gy)>45.0f||fabsf(s.gz)>45.0f;
         if(moving){if(!movementSince)movementSince=now;lastMovementAt=now;stillSince=0;}
@@ -143,7 +161,7 @@ private:
 
 public:
     bool begin(TwoWire& wire,uint8_t addr=Address) {
-        bus=&wire;address=addr;ready=false;pending=MotionEvent::None;readErrors=0;baselineSet=false;lastMovementAt=0;
+        bus=&wire;address=addr;ready=false;pending=MotionEvent::None;readErrors=0;baselineSet=false;baselineSamples=0;baselineX=baselineY=baselineZ=0;lastMovementAt=0;lifted=false;flipped=false;tiltState=pitchState=0;tapCount=0;shakeEnergy=0;
         uint8_t who=0;
         if(!readBytes(0x75,&who,1)||who!=0x68)return false;
         if(!writeReg(0x6B,0x01)||!writeReg(0x1C,0x00)||
