@@ -489,7 +489,8 @@ void drawHabitat(uint32_t now){
     else if(away){char t[26];uint32_t u=utcNow();if(u)snprintf(t,sizeof(t),"Trip %lu min left",(unsigned long)((adventure.deadline-u+59)/60));else snprintf(t,sizeof(t),"Trip: syncing time");display.drawStr(0,63,t);}
     else{
         char b[32];bool hasNext=false;
-        for(unsigned i=0;i<WORK_SLOTS;i++)if(work.tasks[i].title[0]&&!work.tasks[i].done){
+        if(work.focusPaused){snprintf(b,sizeof(b),"Focus paused - resume");hasNext=true;}
+        for(unsigned i=0;!hasNext&&i<WORK_SLOTS;i++)if(work.tasks[i].title[0]&&!work.tasks[i].done){
             snprintf(b,sizeof(b),"Next: %.22s",work.tasks[i].title);hasNext=true;break;
         }
         if(!hasNext)for(unsigned i=0;i<WORK_SLOTS;i++)if(work.habits[i].title[0]&&scheduled(work.habits[i],work.day)&&work.habits[i].progress<work.habits[i].target){
@@ -570,7 +571,7 @@ void sendWork(){
     char b[256];
     json="{\"revision\":"+String(work.revision)+",\"day\":"+String(work.day)+",\"clockReady\":"+(work.today(localDay())?"true":"false")+",\"utc\":"+String(utcNow())+",\"coins\":"+String(pet.coins)+",\"xp\":"+String(pet.xp);
     json+=",\"focusDeadline\":"+String(work.focusDeadline)+",\"focusMinutes\":"+String(work.focusMinutes)+",\"due\":"+String(work.due())+",\"done\":"+String(work.done())+",\"claimed\":"+(work.questClaimed?"true":"false")+",\"saveStatus\":\""+String((!prefsOK||saveFault)?"error":dirty?"pending":"saved")+"\"";
-    json+=",\"paused\":"+String(work.focusPaused)+",\"weeklyDays\":"+String(work.weeklyDays)+",\"weeklyClaimed\":"+(work.weeklyClaimed?"true":"false")+",\"owned\":"+String(work.owned)+",\"equipped\":"+String(work.equipped)+",\"reminder\":\""+String(!work.focusDeadline&&reminderText[0]&&(nav.page==Page::Reminder||uint32_t(millis()-reminderAt)<15000)?reminderText:"")+"\",\"habits\":[";
+    json+=",\"paused\":"+String(work.focusPaused)+",\"weeklyDays\":"+String(work.weeklyDays)+",\"weeklyClaimed\":"+(work.weeklyClaimed?"true":"false")+",\"owned\":"+String(work.owned)+",\"equipped\":"+String(work.equipped)+",\"reminder\":\""+String(!work.focusDeadline&&reminderText[0]?reminderText:"")+"\",\"habits\":[";
     bool first=true;
     for(unsigned i=0;i<WORK_SLOTS;i++){const Habit& h=work.habits[i];if(!h.title[0])continue;
         if(!first)json+=',';first=false;
@@ -940,7 +941,9 @@ void drawNavigation(uint32_t now){
     }
     display.setFont(u8g2_font_5x7_tr);display.setDrawColor(1);
     if(toastText[0]&&now-toastAt<1800){display.drawBox(0,55,128,9);display.setDrawColor(0);centerLine(62,toastText);display.setDrawColor(1);}
-    else {display.drawHLine(0,55,128);if(!count)centerLine(63,"Hold Back");else if(nav.page==Page::Stats||nav.page==Page::Aquarium)centerLine(63,"2 OK / Hold Back");else{display.drawStr(2,63,"1 Next");rightText(65,63,"2 OK");rightText(126,63,"Hold Back");}}
+    else if(reminderId>=0&&nav.page!=Page::Reminder&&!work.focusDeadline){
+        display.drawHLine(0,55,128);centerLine(63,"Reminder waiting - Hold for home");
+    }else {display.drawHLine(0,55,128);if(!count)centerLine(63,"Hold Back");else if(nav.page==Page::Stats||nav.page==Page::Aquarium)centerLine(63,"2 OK / Hold Back");else{display.drawStr(2,63,"1 Next");rightText(65,63,"2 OK");rightText(126,63,"Hold Back");}}
     if(fsr.pressing()){unsigned w=unsigned(fsr.holdElapsed(now)*128/GestureInput::HoldTime);display.drawHLine(0,54,w>128?128:w);}
     else if(fsr.waiting()){display.drawBox(0,53,2,2);display.drawBox(4,53,2,2);}
     else if(now-nav.changedAt<160){unsigned w=uiEase(now-nav.changedAt,160,32);display.drawHLine(0,10,w);}
