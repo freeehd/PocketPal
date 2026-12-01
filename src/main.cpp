@@ -936,6 +936,23 @@ void drawNavigation(uint32_t now){
         const char* art=SPRITES[life.frame(now)%SPRITE_COUNT];for(int y=0;y<20;y++)for(int x=0;x<20;x++)if(spriteLit(art,x*2+1,y*2+1))display.drawPixel(101+x,14+y);
         selectedBox(77,37,50,8,nav.index==0);fitText(79,44,48,work.focusDeadline?"Pause":"Resume");display.setDrawColor(1);
         selectedBox(77,46,50,8,nav.index==1);display.drawStr(79,53,"Cancel");display.setDrawColor(1);
+    }else if(nav.page==Page::Focus&&!work.focusDeadline&&!work.focusPaused){
+        // Focus setup doubles as a physical duration dial: tilt left/right to
+        // choose a preset, tilt forward to preview, and use the button to start.
+        const unsigned minutes=FOCUS_PRESETS[nav.index<5?nav.index:0];
+        display.drawStr(4,18,"FOCUS DURATION");
+        char duration[20];snprintf(duration,sizeof(duration),"%u",minutes);
+        display.setFont(u8g2_font_logisoso24_tn);
+        const int width=display.getStrWidth(duration);
+        display.drawStr((128-width)/2,45,duration);
+        display.setFont(u8g2_font_5x7_tr);
+        display.drawStr(88,43,"MIN");
+        for(unsigned i=0;i<5;i++){
+            const int x=18+int(i)*23;
+            if(i==nav.index){display.drawRBox(x-7,49,15,5,2);}
+            else display.drawHLine(x-3,51,7);
+        }
+        display.drawStr(2,63,"Tilt set  /  2x start");
     }else if(nav.page==Page::Confirm){
         MenuCard c=card(nav.page,nav.index);fitText(3,21,122,c.detail);
         display.drawStr(3,31,"Choose then double tap");
@@ -1141,6 +1158,12 @@ void loop(){
             feedback(Effect::Soft,FeedbackSource::Ambient);continue;
         }
         if(event==MotionEvent::TiltForward||event==MotionEvent::DoubleTap){
+            // Focus duration is a preview-only physical dial. Starting a session
+            // always requires the deliberate button confirmation.
+            if(nav.page==Page::Focus&&!work.focusDeadline&&!work.focusPaused){
+                char preview[26];snprintf(preview,sizeof(preview),"%u min - button to start",FOCUS_PRESETS[nav.index<5?nav.index:0]);toast(preview,now);
+                feedback(Effect::Click,FeedbackSource::Ambient);continue;
+            }
             // Opening a destination is safe; action pages only show a preview.
             if(nav.page==Page::Home){
                 if(reminderId>=0)nav.push(Page::Reminder,now);
