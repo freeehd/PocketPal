@@ -532,7 +532,7 @@ void tickWork(){
     const uint32_t d=localDay();
     bool changed=work.roll(d);if(changed)for(unsigned i=0;i<WORK_SLOTS;i++)adventure.reminders.clearHabit(i);
     const bool finished=work.finishFocus(utcNow(),d,pet);
-    life.setFocus(work.focusDeadline!=0,millis());
+    if(work.focusPaused)life.setFocusPaused(true,millis());else life.setFocus(work.focusDeadline!=0,millis());
     if(finished){changed=true;life.focusComplete(millis());}
     uint32_t now=millis(),utc=utcNow();bool reminderFired=false;
     // Restore the visible reminder from a separate preference key. V8 remains unchanged.
@@ -666,7 +666,7 @@ void mutateWork(){
     else if(op=="plant"||op=="water"||op=="harvest"||op=="craft"||op=="craftToggle"||op=="gameGuess"){if(numberArg("slot",i))ok=worldAction(op,i,day);}
     else if(op=="carrotFeed"||op=="cast"||op=="reel"||op=="gameStart"||op=="gameRecall"||op=="gameReset")ok=worldAction(op,0,day);
     if(!ok){feedback(Effect::Error,FeedbackSource::Web);server.send(400,"application/json","{\"error\":\"invalid action, capacity or clock unavailable\"}");return;}
-    bool changed=work.revision!=before,saved=true;if(changed){dirty=true;saved=savePet("productivity");life.setFocus(work.focusDeadline!=0,millis());if(pet.coins>coins)life.greet(millis());}
+    bool changed=work.revision!=before,saved=true;if(changed){dirty=true;saved=savePet("productivity");if(work.focusPaused)life.setFocusPaused(true,millis());else life.setFocus(work.focusDeadline!=0,millis());if(pet.coins>coins)life.greet(millis());}
     actionFeedback(op.c_str(),i,true,changed,saved,FeedbackSource::Web);sendWork();
 }
 
@@ -982,7 +982,7 @@ void drawNavigation(uint32_t now){
 }
 void persistMenu(bool ok,uint32_t before,uint32_t coins,uint32_t now){
     if(!ok){toast(!work.today(localDay())?"Sync clock / web app":"Not available yet",now);return;}
-    if(work.revision!=before){dirty=true;bool saved=savePet("button");life.setFocus(work.focusDeadline!=0,millis());if(pet.coins>coins)life.greet(millis());toast(saved?"Saved!":"Save pending",millis());}
+    if(work.revision!=before){dirty=true;bool saved=savePet("button");if(work.focusPaused)life.setFocusPaused(true,millis());else life.setFocus(work.focusDeadline!=0,millis());if(pet.coins>coins)life.greet(millis());toast(saved?"Saved!":"Save pending",millis());}
     else toast("Already done",now);
 }
 void executeMenu(Page page,unsigned i,uint32_t now,bool confirmed=false){
@@ -1125,7 +1125,7 @@ void setup(){
     if(WiFi.status()!=WL_CONNECTED){Serial.printf("[wifi] No station connection; status=%d\n",int(WiFi.status()));startSetupAP();}
     else{MDNS.begin("pocketpal");MDNS.addService("http","tcp",80);Serial.printf("[wifi] Home Wi-Fi connected: %s (setup AP off)\n",WiFi.localIP().toString().c_str());}
     if(esp_reset_reason()==ESP_RST_BROWNOUT||!prefsOK){hapticSettings.enabled=false;Serial.println("[haptic] disabled after brownout");}
-    hapticBegin();weatherBegin();life.begin(millis(),esp_random());life.setFocus(work.focusDeadline!=0,millis());routes();lastMinute=lastSave=lastRetry=millis();render();nextFrameUs=micros()+POCKETPAL_FRAME_US;
+    hapticBegin();weatherBegin();life.begin(millis(),esp_random());if(work.focusPaused)life.setFocusPaused(true,millis());else life.setFocus(work.focusDeadline!=0,millis());routes();lastMinute=lastSave=lastRetry=millis();render();nextFrameUs=micros()+POCKETPAL_FRAME_US;
 }
 void loop(){
     server.handleClient();uint32_t now=millis();pollFSR(now);now=millis();
