@@ -71,6 +71,8 @@ Adventure adventure;
 Navigation nav;
 Life life;
 char reminderText[TITLE_SIZE]={};uint32_t reminderAt=0;int reminderId=-1;uint32_t lastReminderShown=0;
+// Volatile context for the current focus run; it never changes the V8 save format.
+int focusTaskSlot=-1;
 uint32_t utcNow(){time_t t=time(nullptr);return t>=1700000000&&int64_t(t)<=UINT32_MAX?uint32_t(t):0;}
 uint32_t localDay(){uint32_t t=utcNow();return t&&pet.zoneSet?uint32_t((int64_t(t)+int64_t(pet.utcOffset)*60)/86400):0;}
 const char* presence="Unknown";
@@ -559,6 +561,7 @@ void tickWork(){
     const uint32_t d=localDay();
     bool changed=work.roll(d);if(changed)for(unsigned i=0;i<WORK_SLOTS;i++)adventure.reminders.clearHabit(i);
     const bool finished=work.finishFocus(utcNow(),d,pet);
+    if(finished)focusTaskSlot=-1;
     if(work.focusPaused)life.setFocusPaused(true,millis());else life.setFocus(work.focusDeadline!=0,millis());
     if(finished){changed=true;life.focusComplete(millis());}
     uint32_t now=millis(),utc=utcNow();bool reminderFired=false;
@@ -613,7 +616,7 @@ void sendWork(){
     char b[256];
     json="{\"revision\":"+String(work.revision)+",\"day\":"+String(work.day)+",\"clockReady\":"+(work.today(localDay())?"true":"false")+",\"utc\":"+String(utcNow())+",\"coins\":"+String(pet.coins)+",\"xp\":"+String(pet.xp);
     json+=",\"focusDeadline\":"+String(work.focusDeadline)+",\"focusMinutes\":"+String(work.focusMinutes)+",\"due\":"+String(work.due())+",\"done\":"+String(work.done())+",\"claimed\":"+(work.questClaimed?"true":"false")+",\"saveStatus\":\""+String((!prefsOK||saveFault)?"error":dirty?"pending":"saved")+"\"";
-    json+=",\"paused\":"+String(work.focusPaused)+",\"weeklyDays\":"+String(work.weeklyDays)+",\"weeklyClaimed\":"+(work.weeklyClaimed?"true":"false")+",\"owned\":"+String(work.owned)+",\"equipped\":"+String(work.equipped)+",\"reminder\":\""+String(!work.focusDeadline&&reminderText[0]?reminderText:"")+"\",\"habits\":[";
+    json+=",\"paused\":"+String(work.focusPaused)+",\"focusTaskSlot\":"+String(focusTaskSlot)+",\"weeklyDays\":"+String(work.weeklyDays)+",\"weeklyClaimed\":"+(work.weeklyClaimed?"true":"false")+",\"owned\":"+String(work.owned)+",\"equipped\":"+String(work.equipped)+",\"reminder\":\""+String(!work.focusDeadline&&reminderText[0]?reminderText:"")+"\",\"habits\":[";
     bool first=true;
     for(unsigned i=0;i<WORK_SLOTS;i++){const Habit& h=work.habits[i];if(!h.title[0])continue;
         if(!first)json+=',';first=false;
@@ -672,11 +675,15 @@ void mutateWork(){
     else if(op=="habitRemove"&&numberArg("slot",i)){ok=work.removeHabit(i);if(ok){adventure.reminders.clearHabit(i);if(reminderId==int(i+WORK_SLOTS)){clearPendingReminder();}}}
     else if(op=="habitProgress"&&numberArg("slot",i)&&numberArg("value",value)){uint32_t prior=i<WORK_SLOTS?work.habits[i].progress:0;ok=work.progressHabit(i,value,day,pet);if(ok&&i<WORK_SLOTS&&work.habits[i].progress>=work.habits[i].target){completionReaction=prior<work.habits[i].target;completionHabit=true;if(reminderId==int(i+WORK_SLOTS))clearPendingReminder();}}
     else if(op=="taskAdd")ok=work.addTask(title.c_str());
-    else if(op=="taskRemove"&&numberArg("slot",i)){ok=work.removeTask(i);if(ok){adventure.reminders.clearTask(i);if(reminderId==int(i)){clearPendingReminder();}}}
+    else if(op=="taskRemove"&&numberArg("slot",i)){ok=work.removeTask(i);if(ok){adventure.reminders.clearTask(i);if(reminderId==int(i)){clearPendingReminder();}if(focusTaskSlot==int(i))focusTaskSlot=-1;}}
     else if(op=="taskFinish"&&numberArg("slot",i)){bool wasDone=i<WORK_SLOTS&&work.tasks[i].done;ok=work.finishTask(i,day,pet);completionReaction=ok&&!wasDone;completionHabit=false;if(ok&&reminderId==int(i))clearPendingReminder();}
     else if(op=="questClaim")ok=work.claim(day,pet);
-    else if(op=="focusStart"&&numberArg("minutes",value))ok=work.startFocus(utcNow(),day,value);
-    else if(op=="focusCancel")ok=work.cancelFocus();
+    else if(op=="focusStart"&&numberArg("minutes",value)){
+        int requested=-1;
+        if(server.hasArg("taskSlot")){uint32_t slot=0;if(!numberArg("taskSlot",slot)||slot>=WORK_SLOTS||!work.tasks[slot].title[0]||work.tasks[slot].done)requested=-2;else requested=int(slot);}
+        if(requested!=-2){ok=work.startFocus(utcNow(),day,value);if(ok)focusTaskSlot=requested;}
+    }
+    else if(op=="focusCancel"){ok=work.cancelFocus();if(ok)focusTaskSlot=-1;}
     else if(op=="focusPause")ok=work.pauseFocus(utcNow());
     else if(op=="focusResume")ok=work.resumeFocus(utcNow(),day);
     else if(op=="reminder"&&numberArg("slot",i)&&numberArg("value",value)){ok=work.setReminder(i,value);if(ok){adventure.reminders.clearHabit(i);work.changed();if(reminderId==int(i+WORK_SLOTS)){clearPendingReminder();}}}
