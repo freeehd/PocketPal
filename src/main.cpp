@@ -468,6 +468,8 @@ unsigned todayHabitCount();
 unsigned todayHabitDone();
 unsigned todayWorkTotal();
 unsigned todayWorkDone();
+void fitText(int x,int y,int width,const char* text);
+void rightText(int x,int y,const char* str);
 void drawProductivityFooter(uint32_t now,bool away){
     // Keep the rabbit and room visible: productivity lives in a quiet two-line
     // footer rather than a modal overlay across the companion.
