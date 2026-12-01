@@ -84,7 +84,7 @@ Use the existing Life system and sprite clips. Add semantic reactions for pickup
 Use existing HapticEngine effects for navigation, selection, home, focus, reminder and completion. Do not simply increase PWM values: first verify actuator type, mounting, supply, mechanical coupling and the current servo-style 50 Hz driver. Preserve the existing dedicated haptic task and focus/quiet gating.
 
 ## Reminders and dashboard
-The first implementation now checks SmartReminders regardless of the current navigation page. It does not interrupt an active focus session. A due reminder remains pending until opened, snoozed, dismissed or invalidated; the Home view shows its action overlay and other OLED pages show a compact pending indicator. Safari's productivity API exposes the pending reminder until it is handled.
+The first implementation now checks SmartReminders regardless of the current navigation page. It does not interrupt an active focus session. A due reminder remains pending until opened, snoozed, dismissed or invalidated; the Home view shows its action overlay and other OLED pages show a compact pending indicator. Its presentation ID is stored in a separate Preferences key and restored after reboot, without changing the V8 save codec. Safari's productivity API exposes the pending reminder until it is handled.
 
 The Burrow footer now prioritizes paused-focus state, then the first incomplete task in task order, then the first scheduled incomplete habit, and finally the rabbit's ambient activity. This intentionally does not imply due dates or task priorities that the current model does not store.
 
@@ -104,7 +104,7 @@ The device remains glanceable and tactile. Safari remains the management/control
 - [x] Pickup/put-down companion reactions and left/right motion browsing.
 - [x] Contextual Today entry from the Burrow; forward tilt opens navigation destinations or previews action/list content without executing it; backward tilt returns safely.
 - [x] Active and paused focus suppresses motion navigation.
-- [x] Reminder delivery no longer depends on the Home page; a due reminder remains queued until opened, snoozed, dismissed or invalidated. Routine reminders are deferred during active focus.
+- [x] Reminder delivery no longer depends on the Home page; a due reminder remains queued until opened, snoozed, dismissed or invalidated, and its presentation state is restored after reboot from a separate Preferences key. Routine reminders are deferred during active focus.
 - [x] Burrow footer surfaces the first incomplete task, otherwise the first incomplete scheduled habit; paused focus takes priority.
 - [x] Safari productivity state exposes the pending reminder until it is handled.
 - [x] OLED Help includes a motion gesture hint.
