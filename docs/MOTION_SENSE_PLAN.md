@@ -95,6 +95,20 @@ The device remains glanceable and tactile. Safari remains the management/control
 - Defaults must be safe and conservative.
 - If sensor initialization fails, fall back to existing button/FSR controls without changing saved productivity state.
 
+## Implementation status (current PR)
+
+- [x] Optional MPU6050 driver on the OLED's existing I2C bus, with bounded 50 Hz sampling, gravity filtering, relative tilt baseline, hysteresis and transient read-error tolerance.
+- [x] Sensor-absent startup fallback; existing button and FSR paths remain available.
+- [x] Pickup/put-down companion reactions and left/right motion browsing.
+- [x] Contextual Today entry from the Burrow; forward tilt opens navigation destinations or previews action/list content without executing it; backward tilt returns safely.
+- [x] Active and paused focus suppresses motion navigation.
+- [x] Reminder delivery no longer depends on the Home page; a due reminder remains queued until opened, snoozed, dismissed or invalidated. Routine reminders are deferred during active focus.
+- [x] Burrow footer surfaces the first incomplete task, otherwise the first incomplete scheduled habit; paused focus takes priority.
+- [x] Safari productivity state exposes the pending reminder until it is handled.
+- [x] OLED Help includes a motion gesture hint.
+
+Not yet verified: firmware compilation, sensor calibration persistence, physical false-positive rates, enclosure-specific tap/shake thresholds, cold boot with the sensor attached, and haptic actuator strength.
+
 ## Implementation sequence
 1. **Foundation:** optional MPU6050 driver, bounded sampling, filtering, calibration/status, semantic gesture event API, unit/native tests.
 2. **Safe integration:** pickup/put-down and tilt browse/preview behind context gates; button remains the confirmation path.
