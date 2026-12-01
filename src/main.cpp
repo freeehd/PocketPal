@@ -1148,7 +1148,7 @@ void loop(){
             feedback(Effect::Click,FeedbackSource::Ambient);continue;
         }
         if(event==MotionEvent::Shake&&nav.page==Page::Home){
-            life.preview(Clip::Surprised,now);feedback(Effect::Soft,FeedbackSource::Ambient);
+            life.preview(Clip::Surprise,now);feedback(Effect::Soft,FeedbackSource::Ambient);
         }
     }
     if(!clockStarted&&WiFi.status()==WL_CONNECTED){configTime(0,0,"pool.ntp.org","time.nist.gov");clockStarted=true;}
