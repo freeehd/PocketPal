@@ -33,11 +33,11 @@ private:
     bool ready=false, calibrated=false, lifted=false, flipped=false;
     uint32_t lastSample=0, lastEvent=0, stillSince=0, movementSince=0;
     float axBias=0, ayBias=0, azBias=0, gxBias=0, gyBias=0, gzBias=0;
-    float gravX=0, gravY=0, gravZ=1, baseRoll=0, basePitch=0;
+    float gravX=0, gravY=0, gravZ=1;
     float prevMagnitude=1.0f, shakeEnergy=0;
     uint32_t tapAt=0;
     uint8_t tapCount=0;
-    int8_t tiltState=0;
+    int8_t tiltState=0, pitchState=0;
     MotionReading reading{};
     MotionEvent pending=MotionEvent::None;
 
@@ -79,8 +79,8 @@ private:
         gravZ=alpha*gravZ+(1.0f-alpha)*s.az;
         const float norm=sqrtf(gravX*gravX+gravY*gravY+gravZ*gravZ);
         if(norm>0.2f){gravX/=norm;gravY/=norm;gravZ/=norm;}
-        reading.roll=atan2f(gravY,gravZ)*57.2957795f-baseRoll;
-        reading.pitch=atan2f(-gravX,sqrtf(gravY*gravY+gravZ*gravZ))*57.2957795f-basePitch;
+        reading.roll=atan2f(gravY,gravZ)*57.2957795f;
+        reading.pitch=atan2f(-gravX,sqrtf(gravY*gravY+gravZ*gravZ))*57.2957795f;
         const float magnitude=sqrtf(s.ax*s.ax+s.ay*s.ay+s.az*s.az);
         const bool moving=fabsf(magnitude-1.0f)>0.22f||
             fabsf(s.gx)>45.0f||fabsf(s.gy)>45.0f||fabsf(s.gz)>45.0f;
@@ -112,8 +112,14 @@ private:
             if(next==1)emit(MotionEvent::TiltRight,now);
             else if(next==-1)emit(MotionEvent::TiltLeft,now);
         }
-        if(reading.pitch>TiltEnterDeg)emit(MotionEvent::TiltBack,now);
-        else if(reading.pitch< -TiltEnterDeg)emit(MotionEvent::TiltForward,now);
+        const int8_t nextPitch=(reading.pitch>TiltEnterDeg)?1:
+            (reading.pitch< -TiltEnterDeg)?-1:
+            (fabsf(reading.pitch)<TiltExitDeg?0:pitchState);
+        if(nextPitch!=pitchState){
+            pitchState=nextPitch;
+            if(nextPitch==1)emit(MotionEvent::TiltBack,now);
+            else if(nextPitch==-1)emit(MotionEvent::TiltForward,now);
+        }
 
         // Acceleration transients approximate taps; enclosure tuning is mandatory.
         const float delta=fabsf(magnitude-prevMagnitude);
