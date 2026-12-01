@@ -499,7 +499,7 @@ void drawProductivityFooter(uint32_t now,bool away){
     for(unsigned i=0;i<WORK_SLOTS;i++)if(work.tasks[i].title[0]&&!work.tasks[i].done){
         snprintf(line,sizeof(line),"Next: %.21s",work.tasks[i].title);found=true;break;
     }
-    if(!found)for(unsigned i=0;i<WORK_SLOTS;i++)if(work.habits[i].title[0]&&scheduled(work.habits[i],work.day)&&work.habits[i].progress<work.habits[i].target){
+    if(!found)for(unsigned i=0;i<WORK_SLOTS;i++)if(work.day&&work.habits[i].title[0]&&scheduled(work.habits[i],work.day)&&work.habits[i].progress<work.habits[i].target){
         snprintf(line,sizeof(line),"Habit: %.20s",work.habits[i].title);found=true;break;
     }
     if(!found)snprintf(line,sizeof(line),due?"All done today!":"Ready when you are");
