@@ -965,7 +965,7 @@ void executeMenu(Page page,unsigned i,uint32_t now,bool confirmed=false){
     case Page::Fishing:op=adventure.fishingDeadline?"reel":"cast";ok=worldAction(op,0,day);break;
     case Page::Games:op=adventure.gamePhase==1?"gameRecall":adventure.gamePhase==2?(i==3?"gameReset":"gameGuess"):"gameStart";if(adventure.gamePhase==1)ok=worldAction("gameRecall",0,day);else if(adventure.gamePhase==2)ok=worldAction(i==3?"gameReset":"gameGuess",i,day);else ok=worldAction("gameStart",0,day);if(ok)nav.index=0;break;
     case Page::Shop:op=work.owned&(1<<i)?"equip":"buy";ok=work.owned&(1<<i)?work.equip(i,!(work.equipped&(1<<i))):confirmed&&work.buy(i,pet);break;
-    case Page::Settings:if(i==0){adventure.brightness=adventure.brightness==30?90:adventure.brightness==90?180:30;display.setContrast(adventure.brightness);work.changed();ok=true;}else{presence=i==1?"Home":"Away";presenceAt=millis();if(i==1)life.greet(now);toast("Presence updated",now);feedback(i==1?Effect::Heartbeat:Effect::Soft);return;}break;
+    case Page::Settings:if(i==0){adventure.brightness=adventure.brightness==30?90:adventure.brightness==90?180:30;display.setContrast(adventure.brightness);work.changed();ok=true;}else{presence=i==1?"Home":"Away";presenceAt=millis();if(i==1)life.react(Action::Pet,now);toast("Presence updated",now);feedback(i==1?Effect::Heartbeat:Effect::Soft);return;}break;
     default:break;
     }
     persistMenu(ok,before,coins,now);
