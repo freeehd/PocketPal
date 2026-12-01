@@ -487,7 +487,17 @@ void drawHabitat(uint32_t now){
     }else if(work.focusPaused){display.drawStr(0,63,"Focus paused");}
     else if(adventure.ready(utcNow())){display.drawStr(0,63,"Loot ready! 2x menu");}
     else if(away){char t[26];uint32_t u=utcNow();if(u)snprintf(t,sizeof(t),"Trip %lu min left",(unsigned long)((adventure.deadline-u+59)/60));else snprintf(t,sizeof(t),"Trip: syncing time");display.drawStr(0,63,t);}
-    else{unsigned tasks=adventure.reminders.openTasks(work),habits=work.due()-work.done();char b[20];if((tasks||habits)&&uint32_t(now/5000)%2){snprintf(b,sizeof(b),"T:%u H:%u",tasks,habits);display.drawStr(0,63,b);}else display.drawStr(0,63,label);display.drawStr(93,63,"2 Menu");}
+    else{
+        char b[32];bool hasNext=false;
+        for(unsigned i=0;i<WORK_SLOTS;i++)if(work.tasks[i].title[0]&&!work.tasks[i].done){
+            snprintf(b,sizeof(b),"Next: %.22s",work.tasks[i].title);hasNext=true;break;
+        }
+        if(!hasNext)for(unsigned i=0;i<WORK_SLOTS;i++)if(work.habits[i].title[0]&&scheduled(work.habits[i],work.day)&&work.habits[i].progress<work.habits[i].target){
+            snprintf(b,sizeof(b),"Habit: %.22s",work.habits[i].title);hasNext=true;break;
+        }
+        if(hasNext)fitText(0,63,88,b);else fitText(0,63,88,label);
+        display.drawStr(93,63,"2 Menu");
+    }
 }
 void drawNavigation(uint32_t now);
 void render(){
@@ -497,7 +507,7 @@ void render(){
     else if(setupMode){display.drawStr(0,7,"JOIN WI-FI:");display.drawStr(0,17,apName.c_str());display.drawStr(0,28,"Wi-Fi password:");display.drawStr(0,38,apPassword.c_str());display.drawStr(0,49,"Open 192.168.4.1");display.drawStr(0,60,"Web: sahoor / 1209");}
     else if(nav.page!=Page::Home){drawNavigation(now);}
     else {drawHabitat(now);
-        if(!work.focusDeadline&&reminderId>=0&&uint32_t(now-reminderAt)<15000){display.setDrawColor(1);display.drawRBox(0,32,128,32,2);display.setDrawColor(0);display.drawStr(3,40,reminderId>=int(WORK_SLOTS)?"HABIT REMINDER":"TASK REMINDER");char line[25];snprintf(line,sizeof(line),"%.24s",reminderText);display.drawStr(3,50,line);display.drawStr(3,61,"2x open / hold focus");display.setDrawColor(1);}
+        if(!work.focusDeadline&&reminderId>=0){display.setDrawColor(1);display.drawRBox(0,32,128,32,2);display.setDrawColor(0);display.drawStr(3,40,reminderId>=int(WORK_SLOTS)?"HABIT REMINDER":"TASK REMINDER");char line[25];snprintf(line,sizeof(line),"%.24s",reminderText);display.drawStr(3,50,line);display.drawStr(3,61,"2x open / hold focus");display.setDrawColor(1);}
         else if(!work.focusDeadline&&feedbackText[0]&&uint32_t(now-feedbackAt)<1800){
             if((feedbackEffect==Effect::Celebrate||feedbackEffect==Effect::FocusDone||feedbackEffect==Effect::Knock)&&uint32_t(now-feedbackAt)<650){unsigned dt=now-feedbackAt;int spread=4+int(uiEase(dt,500,12));for(int i=0;i<3;i++){int xx=64+(i-1)*spread*2,yy=12+int((dt/90+i*3)%7);display.drawHLine(xx-1,yy,3);display.drawVLine(xx,yy-1,3);}}display.setDrawColor(1);display.drawBox(0,55,128,9);display.setDrawColor(0);char label[26];snprintf(label,sizeof(label),"%.24s",feedbackText);display.drawStr(2,63,label);display.setDrawColor(1);unsigned w=uiEase(now-feedbackAt,180,128);display.drawHLine(0,54,w);}
         if(fsr.pressing()){unsigned w=unsigned(fsr.holdElapsed(now)*128/GestureInput::HoldTime);display.drawHLine(0,8,w>128?128:w);}
@@ -520,8 +530,10 @@ void tickWork(){
     life.setFocus(work.focusDeadline!=0,millis());
     if(finished){changed=true;life.greet(millis());}
     uint32_t now=millis(),utc=utcNow();bool reminderFired=false;
-    if(reminderId>=0&&(!adventure.reminders.pending(work,reminderId>=int(WORK_SLOTS),unsigned(reminderId)%WORK_SLOTS,d)||strcmp(reminderText,reminderId>=int(WORK_SLOTS)?work.habits[reminderId-WORK_SLOTS].title:work.tasks[reminderId].title)||(uint32_t(now-reminderAt)>=15000&&nav.page!=Page::Reminder))){reminderId=-1;reminderText[0]=0;}
-    if(!setupMode&&!work.focusDeadline&&utc&&pet.zoneSet&&reminderId<0&&nav.page==Page::Home&&(!lastReminderShown||uint32_t(now-lastReminderShown)>=60000)){
+    // Keep a due reminder queued until the user opens, snoozes or dismisses it.
+    // Navigation away from Home must not discard it; active focus defers delivery.
+    if(reminderId>=0&&(!adventure.reminders.pending(work,reminderId>=int(WORK_SLOTS),unsigned(reminderId)%WORK_SLOTS,d)||strcmp(reminderText,reminderId>=int(WORK_SLOTS)?work.habits[reminderId-WORK_SLOTS].title:work.tasks[reminderId].title))){reminderId=-1;reminderText[0]=0;}
+    if(!setupMode&&!work.focusDeadline&&utc&&pet.zoneSet&&reminderId<0&&(!lastReminderShown||uint32_t(now-lastReminderShown)>=60000)){
         unsigned minute=unsigned((int64_t(utc)/60+pet.utcOffset)%1440);
         int i=adventure.reminders.next(work,d,minute,utc);
         if(i>=0){reminderId=i;lastReminderShown=now?now:1;std::strncpy(reminderText,i>=int(WORK_SLOTS)?work.habits[i-WORK_SLOTS].title:work.tasks[i].title,TITLE_SIZE);reminderAt=now;work.changed();changed=true;reminderFired=true;Serial.printf("[reminder] %s\n",reminderText);}
@@ -672,7 +684,7 @@ void toast(const char* text,uint32_t now){snprintf(toastText,sizeof(toastText),"
 unsigned menuCount(Page page){
     unsigned n=0;if(groupItems(page,n))return n;
     switch(page){case Page::Root:return 4;case Page::Care:return 4;case Page::Focus:return work.focusDeadline||work.focusPaused?2:5;
-    case Page::Habits:case Page::Tasks:return listCount(page);case Page::Quests:return 2;case Page::World:return adventure.active()?1:LOCATIONS;case Page::Bag:return ITEMS;case Page::Shop:return 3;case Page::Settings:return 4;case Page::Haptics:return 4;case Page::Reminder:return 3;case Page::Stats:return 1;case Page::Network:return 2;case Page::Studio:return uint8_t(Clip::Count);case Page::Help:return 3;case Page::Confirm:return 2;case Page::Garden:return 4;case Page::Craft:return RECIPES;case Page::Fishing:return 1;case Page::Aquarium:return 1;case Page::Games:return adventure.gamePhase==2?4:1;default:return 1;}
+    case Page::Habits:case Page::Tasks:return listCount(page);case Page::Quests:return 2;case Page::World:return adventure.active()?1:LOCATIONS;case Page::Bag:return ITEMS;case Page::Shop:return 3;case Page::Settings:return 4;case Page::Haptics:return 4;case Page::Reminder:return 3;case Page::Stats:return 1;case Page::Network:return 2;case Page::Studio:return uint8_t(Clip::Count);case Page::Help:return 4;case Page::Confirm:return 2;case Page::Garden:return 4;case Page::Craft:return RECIPES;case Page::Fishing:return 1;case Page::Aquarium:return 1;case Page::Games:return adventure.gamePhase==2?4:1;default:return 1;}
 }
 const char* pageName(Page page){for(unsigned i=0;i<4;i++)if(LAUNCH[i]==page)return LAUNCH_NAMES[i];for(unsigned i=0;i<sizeof(ROOT_PAGES)/sizeof(ROOT_PAGES[0]);i++)if(ROOT_PAGES[i]==page)return ROOT_NAMES[i];return page==Page::Root?"PocketPal":page==Page::Confirm?"Are you sure?":page==Page::Reminder?"Reminder":"PocketPal";}
 MenuCard card(Page page,unsigned i){
@@ -692,7 +704,7 @@ MenuCard card(Page page,unsigned i){
     case Page::Stats:{const char* names[]={"Happiness","Energy","Fullness","Friendship"};unsigned values[]={pet.happiness,pet.energy,pet.fullness,pet.bond};c.icon=8;snprintf(c.title,sizeof(c.title),"%s",names[i]);snprintf(c.detail,sizeof(c.detail),"%u / 100",values[i]);break;}
     case Page::Network:c.icon=10;snprintf(c.title,sizeof(c.title),"%s",i?"Web login":"Web address");if(i)snprintf(c.detail,sizeof(c.detail),"sahoor / 1209");else snprintf(c.detail,sizeof(c.detail),"%s",WiFi.localIP().toString().c_str());break;
     case Page::Studio:c.icon=11;snprintf(c.title,sizeof(c.title),"%s",CLIP_NAMES[i]);snprintf(c.detail,sizeof(c.detail),"%s",work.focusDeadline?"Pause focus first":"2x preview on OLED");break;
-    case Page::Help:c.icon=12;snprintf(c.title,sizeof(c.title),"%s",i==0?"Tap once":i==1?"Tap twice":"Hold");snprintf(c.detail,sizeof(c.detail),"%s",i==0?"Next / pet at home":i==1?"Select / open menu":"Back / focus at home");break;
+    case Page::Help:c.icon=12;snprintf(c.title,sizeof(c.title),"%s",i==0?"Tap once":i==1?"Tap twice":i==2?"Hold":"Tilt / pick up");snprintf(c.detail,sizeof(c.detail),"%s",i==0?"Next / pet at home":i==1?"Select / open menu":i==2?"Back / focus at home":"Browse Today / preview");break;
     case Page::Craft:c.icon=7;snprintf(c.title,sizeof(c.title),"%s",recipeName(i));snprintf(c.detail,sizeof(c.detail),"%s",(adventure.crafted&(1u<<i))?(adventure.placed&(1u<<i)?"Placed - 2x remove":"Owned - 2x place"):recipeCost(i));break;
     case Page::Confirm:c.icon=4;snprintf(c.title,sizeof(c.title),"%s",i?"Yes, confirm":"No, go back");if(confirmPage==Page::Shop)snprintf(c.detail,sizeof(c.detail),"%s: %lu coins",SHOP_NAMES[confirmIndex],(unsigned long)shopPrice(confirmIndex));else if(confirmPage==Page::Focus)snprintf(c.detail,sizeof(c.detail),"Cancel focus timer");else if(confirmPage==Page::Craft)snprintf(c.detail,sizeof(c.detail),"%s",recipeName(confirmIndex));else snprintf(c.detail,sizeof(c.detail),"%s: %lu min",locationName(confirmIndex),(unsigned long)tripMinutes(confirmIndex));break;
     default:break;
@@ -1084,20 +1096,56 @@ void loop(){
     server.handleClient();uint32_t now=millis();pollFSR(now);now=millis();
     motion.tick(now);
     for(MotionEvent event=motion.takeEvent();event!=MotionEvent::None;event=motion.takeEvent()){
-        // Motion may browse or wake the companion, never commit a productivity action.
+        // Motion is strictly navigation/preview input. It never executes a menu action.
+        if(setupMode)continue;
         if(event==MotionEvent::Pickup){
-            life.greet(now);
-            feedback(Effect::Heartbeat,FeedbackSource::Ambient);
-        }else if(event==MotionEvent::PutDown){
-            feedback(Effect::Soft,FeedbackSource::Ambient);
-        }else if(!work.focusDeadline&&!work.focusPaused&&nav.page!=Page::Home&&
-                 (event==MotionEvent::TiltLeft||event==MotionEvent::TiltRight)){
-            unsigned count=menuCount(nav.page);
-            if(count){
-                if(event==MotionEvent::TiltRight)nav.next(count,now);
-                else {nav.index=uint8_t((nav.index+count-1)%count);nav.changedAt=nav.lastInput=now;}
-                feedback(Effect::Tick,FeedbackSource::Ambient);
+            life.greet(now);feedback(Effect::Heartbeat,FeedbackSource::Ambient);continue;
+        }
+        if(event==MotionEvent::PutDown){
+            if(nav.page!=Page::Home)nav.enter(Page::Home,now);
+            feedback(Effect::Soft,FeedbackSource::Ambient);continue;
+        }
+        if(work.focusDeadline||work.focusPaused)continue;
+        if(event==MotionEvent::TiltLeft||event==MotionEvent::TiltRight){
+            if(nav.page==Page::Home){
+                nav.push(Page::TodayGroup,now,event==MotionEvent::TiltRight?0:3);
+            }else if(nav.page!=Page::Confirm&&nav.page!=Page::Reminder){
+                unsigned count=menuCount(nav.page);
+                if(count){
+                    if(event==MotionEvent::TiltRight)nav.next(count,now);
+                    else {nav.index=uint8_t((nav.index+count-1)%count);nav.changedAt=nav.lastInput=now;}
+                }
             }
+            feedback(Effect::Tick,FeedbackSource::Ambient);continue;
+        }
+        if(event==MotionEvent::TiltBack){
+            if(nav.page!=Page::Home&&nav.page!=Page::Confirm)nav.back(now);
+            feedback(Effect::Soft,FeedbackSource::Ambient);continue;
+        }
+        if(event==MotionEvent::TiltForward||event==MotionEvent::DoubleTap){
+            // Opening a destination is safe; action pages only show a preview.
+            if(nav.page==Page::Home){
+                if(reminderId>=0)nav.push(Page::Reminder,now);
+                else nav.push(Page::TodayGroup,now,0);
+            }else{
+                unsigned count=0;const Page* children=groupItems(nav.page,count);
+                if(children&&nav.index<count){
+                    Page dest=children[nav.index];
+                    nav.push(dest,now,dest==Page::Focus&&!work.focusDeadline&&!work.focusPaused?2:0);
+                }else if(nav.page==Page::Habits||nav.page==Page::Tasks){
+                    unsigned slot=listSlot(nav.page,nav.index);
+                    if(slot<WORK_SLOTS)toast(nav.page==Page::Tasks?work.tasks[slot].title:work.habits[slot].title,now);
+                }else if(nav.page==Page::Reminder){
+                    toast("Reminder: button to open actions",now);
+                }else{
+                    MenuCard selected=card(nav.page,nav.index);
+                    toast(selected.detail[0]?selected.detail:selected.title,now);
+                }
+            }
+            feedback(Effect::Click,FeedbackSource::Ambient);continue;
+        }
+        if(event==MotionEvent::Shake&&nav.page==Page::Home){
+            life.preview(Clip::Surprised,now);feedback(Effect::Soft,FeedbackSource::Ambient);
         }
     }
     if(!clockStarted&&WiFi.status()==WL_CONNECTED){configTime(0,0,"pool.ntp.org","time.nist.gov");clockStarted=true;}
