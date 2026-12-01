@@ -462,6 +462,12 @@ void drawBurrow(uint32_t now,bool night){
     }
     if(twinkle){drawBurrowSparkle(40,34);drawBurrowSparkle(91,31);}
 }
+unsigned todayTaskCount();
+unsigned todayTaskDone();
+unsigned todayHabitCount();
+unsigned todayHabitDone();
+unsigned todayWorkTotal();
+unsigned todayWorkDone();
 void drawProductivityFooter(uint32_t now,bool away){
     // Keep the rabbit and room visible: productivity lives in a quiet two-line
     // footer rather than a modal overlay across the companion.
@@ -712,8 +718,8 @@ unsigned listCount(Page page){return checklistCount(work,page==Page::Habits);}
 unsigned listSlot(Page page,unsigned ordinal){return checklistSlot(work,page==Page::Habits,ordinal);}
 unsigned todayTaskCount(){unsigned n=0;for(const auto& t:work.tasks)if(t.title[0])++n;return n;}
 unsigned todayTaskDone(){unsigned n=0;for(const auto& t:work.tasks)if(t.title[0]&&t.done)++n;return n;}
-unsigned todayHabitCount(){unsigned n=0;for(const auto& h:work.habits)if(scheduled(h,work.day))++n;return n;}
-unsigned todayHabitDone(){unsigned n=0;for(const auto& h:work.habits)if(scheduled(h,work.day)&&h.progress==h.target)++n;return n;}
+unsigned todayHabitCount(){unsigned n=0;if(!work.day)return 0;for(const auto& h:work.habits)if(scheduled(h,work.day))++n;return n;}
+unsigned todayHabitDone(){unsigned n=0;if(!work.day)return 0;for(const auto& h:work.habits)if(scheduled(h,work.day)&&h.progress==h.target)++n;return n;}
 unsigned todayWorkTotal(){return todayTaskCount()+todayHabitCount();}
 unsigned todayWorkDone(){return todayTaskDone()+todayHabitDone();}
 const char* SHOP_NAMES[]={"Cozy lamp","Bookshelf","Flower pot"};
@@ -959,7 +965,7 @@ void drawTodayOverview(uint32_t now){
     }
     if(!found)snprintf(line,sizeof(line),"%s",total?"Everything is complete":"Add tasks in the web app");
     fitText(2,45,124,line);
-    const char* names[]={"Focus","Habits","Tasks","Progress"};
+    const char* names[]={"Focus","Habits","Tasks","Quests"};
     char selected[28];snprintf(selected,sizeof(selected),"Open: %s",names[nav.index<4?nav.index:0]);
     fitText(2,54,124,selected);
 }
