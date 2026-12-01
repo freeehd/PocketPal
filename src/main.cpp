@@ -462,47 +462,67 @@ void drawBurrow(uint32_t now,bool night){
     }
     if(twinkle){drawBurrowSparkle(40,34);drawBurrowSparkle(91,31);}
 }
+void drawProductivityFooter(uint32_t now,bool away){
+    // Keep the rabbit and room visible: productivity lives in a quiet two-line
+    // footer rather than a modal overlay across the companion.
+    display.drawHLine(0,54,128);
+    if(reminderId>=0&&!work.focusDeadline){
+        display.drawStr(2,62,reminderId>=int(WORK_SLOTS)?"HABIT DUE":"TASK DUE");
+        char title[25];snprintf(title,sizeof(title),"%.20s",reminderText);
+        int w=display.getStrWidth(title);display.drawStr(43,62,title);
+        display.drawStr(111,62,"2x");
+        return;
+    }
+    if(work.focusDeadline){
+        uint32_t t=utcNow(),remain=t&&work.focusDeadline>t?work.focusDeadline-t:0;
+        char timer[26];if(!t)snprintf(timer,sizeof(timer),"Focus syncing time");else snprintf(timer,sizeof(timer),"Focus %02lu:%02lu",(unsigned long)(remain/60),(unsigned long)(remain%60));
+        display.drawStr(2,62,timer);return;
+    }
+    if(work.focusPaused){display.drawStr(2,62,"Focus paused - hold to resume");return;}
+    if(adventure.ready(utcNow())){display.drawStr(2,62,"Loot ready!  2x menu");return;}
+    if(away){
+        uint32_t u=utcNow();char trip[26];
+        if(u&&adventure.deadline>u)snprintf(trip,sizeof(trip),"Trip %lu min left",(unsigned long)((adventure.deadline-u+59)/60));
+        else snprintf(trip,sizeof(trip),"Trip: returning");
+        display.drawStr(2,62,trip);return;
+    }
+    const unsigned due=work.due(),done=work.done();
+    const unsigned percent=due?min(100u,done*100u/due):100u;
+    display.drawFrame(2,56,34,3);if(percent)display.drawBox(3,57,percent?unsigned(32u*percent/100u):0,1);
+    char line[27];bool found=false;
+    for(unsigned i=0;i<WORK_SLOTS;i++)if(work.tasks[i].title[0]&&!work.tasks[i].done){
+        snprintf(line,sizeof(line),"Next: %.21s",work.tasks[i].title);found=true;break;
+    }
+    if(!found)for(unsigned i=0;i<WORK_SLOTS;i++)if(work.habits[i].title[0]&&scheduled(work.habits[i],work.day)&&work.habits[i].progress<work.habits[i].target){
+        snprintf(line,sizeof(line),"Habit: %.20s",work.habits[i].title);found=true;break;
+    }
+    if(!found)snprintf(line,sizeof(line),due?"All done today!":"Ready when you are");
+    display.drawStr(42,62,line);
+    char count[8];snprintf(count,sizeof(count),"%u/%u",done,due);rightText(126,52,count);
+}
 void drawHabitat(uint32_t now){
-    if(work.focusDeadline){drawFocusHome(now);return;}
-    bool night=nightTime();
-    bool away=adventure.active()&&!adventure.ready(utcNow())&&!work.focusDeadline;
+    const bool night=nightTime();
+    const bool away=adventure.active()&&!adventure.ready(utcNow())&&!work.focusDeadline;
+    if(work.focusDeadline){
+        drawFocusHome(now);
+        return;
+    }
     if(away){
         display.drawHLine(0,53,128);
         if(adventure.destination==0){for(int x=5;x<128;x+=19){display.drawVLine(x,43,10);display.drawCircle(x,40,3);display.drawPixel(x,39);}}
         else if(adventure.destination==1){for(int x=8;x<128;x+=28){display.drawTriangle(x-7,36,x,14,x+7,36);display.drawVLine(x,36,17);}}
         else{display.drawCircle(112,17,6);for(int y=36;y<53;y+=5)for(int x=2+(y%3)*5;x<126;x+=21)display.drawHLine(x,y,10);}
-    }else{
-        drawBurrow(now,night);
-    }
+    }else drawBurrow(now,night);
     int x=life.position(now);
     MotionSample sample=life.sample(now);
     // Contact shadow remains on floor as the bunny arcs above it.
     if(sample.lift<0){int w=18+sample.lift;display.drawHLine(x+20-w/2,53,w);}
     drawSprite(sample.frame,x,14+sample.lift,life.facingLeft());
-    display.setFont(u8g2_font_5x7_tr);
-    const char* label=away?locationName(adventure.destination):activityName(life.activity());drawHomeHeader(utcNow());
+    drawHomeHeader(utcNow());
     if(life.animation()==Clip::Sleep||life.animation()==Clip::Dream||life.animation()==Clip::SleepSigh){uint32_t t=life.phase(now);int dy=int(t/550);display.drawStr(x+29,22-dy,"z");display.drawStr(x+35,16-dy,"Z");}
     if(life.activity()==Activity::Cuddle){int h=x+30;display.drawBox(h,12,2,2);display.drawBox(h+3,12,2,2);display.drawBox(h,14,5,1);display.drawBox(h+1,15,3,1);display.drawPixel(h+2,16);}
     if(life.activity()==Activity::Curious)display.drawStr(x+35,15,"?");
-    if(work.focusDeadline){
-        uint32_t t=utcNow(),remain=t&&work.focusDeadline>t?work.focusDeadline-t:0;
-        char timer[26];if(!t)snprintf(timer,sizeof(timer),"Focus: syncing time");else snprintf(timer,sizeof(timer),"Focus %02lu:%02lu",(unsigned long)(remain/60),(unsigned long)(remain%60));
-        display.drawStr(0,63,timer);
-    }else if(work.focusPaused){display.drawStr(0,63,"Focus paused");}
-    else if(adventure.ready(utcNow())){display.drawStr(0,63,"Loot ready! 2x menu");}
-    else if(away){char t[26];uint32_t u=utcNow();if(u)snprintf(t,sizeof(t),"Trip %lu min left",(unsigned long)((adventure.deadline-u+59)/60));else snprintf(t,sizeof(t),"Trip: syncing time");display.drawStr(0,63,t);}
-    else{
-        char b[32];bool hasNext=false;
-        if(work.focusPaused){snprintf(b,sizeof(b),"Focus paused - resume");hasNext=true;}
-        for(unsigned i=0;!hasNext&&i<WORK_SLOTS;i++)if(work.tasks[i].title[0]&&!work.tasks[i].done){
-            snprintf(b,sizeof(b),"Next: %.22s",work.tasks[i].title);hasNext=true;break;
-        }
-        if(!hasNext)for(unsigned i=0;i<WORK_SLOTS;i++)if(work.habits[i].title[0]&&scheduled(work.habits[i],work.day)&&work.habits[i].progress<work.habits[i].target){
-            snprintf(b,sizeof(b),"Habit: %.22s",work.habits[i].title);hasNext=true;break;
-        }
-        if(hasNext)fitText(0,63,88,b);else fitText(0,63,88,label);
-        display.drawStr(93,63,"2 Menu");
-    }
+    drawProductivityFooter(now,away);
 }
 void drawNavigation(uint32_t now);
 void render(){
