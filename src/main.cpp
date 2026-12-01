@@ -541,7 +541,7 @@ void tickWork(){
         if(stored>=0&&stored<int(2*WORK_SLOTS)&&adventure.reminders.pending(work,stored>=int(WORK_SLOTS),unsigned(stored)%WORK_SLOTS,d)){
             reminderId=stored;
             std::strncpy(reminderText,stored>=int(WORK_SLOTS)?work.habits[stored-WORK_SLOTS].title:work.tasks[stored].title,TITLE_SIZE);
-            reminderText[TITLE_SIZE-1]=0;reminderAt=now;lastReminderShown=now?now:1;
+            reminderText[TITLE_SIZE-1]=0;reminderAt=now;lastReminderShown=now?now:1;life.reminderDue(now);
         }else prefs.remove("reminder-id");
     }
     // Keep a due reminder queued until the user opens, snoozes or dismisses it.
