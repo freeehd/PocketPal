@@ -486,7 +486,7 @@ void drawProductivityFooter(uint32_t now,bool away){
         else snprintf(trip,sizeof(trip),"Trip: returning");
         display.drawStr(2,62,trip);return;
     }
-    const unsigned due=work.due(),done=work.done();
+    const unsigned due=todayWorkTotal(),done=todayWorkDone();
     const unsigned percent=due?(done>=due?100u:done*100u/due):100u;
     display.drawFrame(2,56,34,3);if(percent)display.drawBox(3,57,percent?unsigned(32u*percent/100u):0,1);
     char line[27];bool found=false;
@@ -710,6 +710,12 @@ const char* CLIP_NAMES[]={"Breathing","Blink","Ear twitch","Sniffing","Curious",
 static_assert(sizeof(CLIP_NAMES)/sizeof(CLIP_NAMES[0])==uint8_t(Clip::Count),"clip names");
 unsigned listCount(Page page){return checklistCount(work,page==Page::Habits);}
 unsigned listSlot(Page page,unsigned ordinal){return checklistSlot(work,page==Page::Habits,ordinal);}
+unsigned todayTaskCount(){unsigned n=0;for(const auto& t:work.tasks)if(t.title[0])++n;return n;}
+unsigned todayTaskDone(){unsigned n=0;for(const auto& t:work.tasks)if(t.title[0]&&t.done)++n;return n;}
+unsigned todayHabitCount(){unsigned n=0;for(const auto& h:work.habits)if(scheduled(h,work.day))++n;return n;}
+unsigned todayHabitDone(){unsigned n=0;for(const auto& h:work.habits)if(scheduled(h,work.day)&&h.progress==h.target)++n;return n;}
+unsigned todayWorkTotal(){return todayTaskCount()+todayHabitCount();}
+unsigned todayWorkDone(){return todayTaskDone()+todayHabitDone();}
 const char* SHOP_NAMES[]={"Cozy lamp","Bookshelf","Flower pot"};
 const unsigned FOCUS_PRESETS[]={5,15,25,45,60};
 char toastText[26]={};uint32_t toastAt=0,confirmRevision=0;
@@ -730,7 +736,7 @@ MenuCard card(Page page,unsigned i){
     switch(page){
     case Page::Root:
         snprintf(c.title,sizeof(c.title),"%s",LAUNCH_NAMES[i]);c.icon=uint8_t(i);
-        if(i==0)snprintf(c.detail,sizeof(c.detail),"%u/%u complete",work.done(),work.due());
+        if(i==0)snprintf(c.detail,sizeof(c.detail),"%u/%u today",todayWorkDone(),todayWorkTotal());
         else if(i==1)snprintf(c.detail,sizeof(c.detail),"%s",activityName(life.activity()));
         else if(i==2)snprintf(c.detail,sizeof(c.detail),"%s",adventure.ready(utcNow())?"Ready to collect":adventure.active()?"Out exploring":"Optional adventures");
         else snprintf(c.detail,sizeof(c.detail),"Device preferences");
@@ -923,6 +929,40 @@ void drawMemory(uint32_t now){
     display.drawStr(34,47,"2x to play");
 }
 
+void drawTodayOverview(uint32_t now){
+    const unsigned total=todayWorkTotal(),done=todayWorkDone();
+    meter(2,13,124,done,total?total:1);
+    char line[32];snprintf(line,sizeof(line),"%u/%u complete  %u tasks  %u habits",done,total,todayTaskCount(),todayHabitCount());
+    fitText(2,25,124,line);
+    if(reminderId>=0&&!work.focusDeadline){
+        snprintf(line,sizeof(line),"Reminder: %.24s",reminderText);
+        fitText(2,35,124,line);
+    }else if(work.focusDeadline){
+        uint32_t u=utcNow(),remain=u&&work.focusDeadline>u?work.focusDeadline-u:0;
+        if(!u)snprintf(line,sizeof(line),"Focus session running");
+        else snprintf(line,sizeof(line),"Focus: %lu min left",(unsigned long)((remain+59)/60));
+        fitText(2,35,124,line);
+    }else if(work.focusPaused){
+        uint32_t remain=work.focusPaused;
+        snprintf(line,sizeof(line),"Focus paused: %lu min left",(unsigned long)((remain+59)/60));
+        fitText(2,35,124,line);
+    }else{
+        snprintf(line,sizeof(line),"%s",total?"Your day, at a glance":"Nothing scheduled yet");
+        fitText(2,35,124,line);
+    }
+    bool found=false;
+    for(unsigned i=0;i<WORK_SLOTS;i++)if(work.tasks[i].title[0]&&!work.tasks[i].done){
+        snprintf(line,sizeof(line),"Next task: %.23s",work.tasks[i].title);found=true;break;
+    }
+    if(!found)for(unsigned i=0;i<WORK_SLOTS;i++)if(work.habits[i].title[0]&&scheduled(work.habits[i],work.day)&&work.habits[i].progress<work.habits[i].target){
+        snprintf(line,sizeof(line),"Next habit: %.22s",work.habits[i].title);found=true;break;
+    }
+    if(!found)snprintf(line,sizeof(line),"%s",total?"Everything is complete":"Add tasks in the web app");
+    fitText(2,45,124,line);
+    const char* names[]={"Focus","Habits","Tasks","Progress"};
+    char selected[28];snprintf(selected,sizeof(selected),"Open: %s",names[nav.index<4?nav.index:0]);
+    fitText(2,54,124,selected);
+}
 void drawNavigation(uint32_t now){
     unsigned count=menuCount(nav.page);if(nav.index>=count)nav.index=0;
     shownRevision=work.revision;shownPage=nav.page;shownIndex=nav.index;
@@ -930,11 +970,13 @@ void drawNavigation(uint32_t now){
     char n[32];snprintf(n,sizeof(n),"%u/%u",count?unsigned(nav.index)+1:0,count);rightText(126,7,n);
     display.drawHLine(0,9,128);
     if(nav.page==Page::Root){
-        snprintf(n,sizeof(n),"%u/%u done",work.done(),work.due());
+        snprintf(n,sizeof(n),"%u/%u today",todayWorkDone(),todayWorkTotal());
         tile(0,11,63,21,"Today",n,2,nav.index==0);
         tile(65,11,63,21,"Buddy",activityName(life.activity()),0,nav.index==1);
         tile(0,33,63,21,"Explore",adventure.ready(utcNow())?"Loot ready":adventure.active()?"Away":"Optional",5,nav.index==2);
         tile(65,33,63,21,"Device","Settings",9,nav.index==3);
+    }else if(nav.page==Page::TodayGroup){
+        drawTodayOverview(now);
     }else if(nav.page==Page::Habits||nav.page==Page::Tasks){
         drawChecklist(now,count);
     }else if(nav.page==Page::Garden){drawGarden(now);
