@@ -97,7 +97,7 @@ public:
     // A due reminder is a brief attention cue, never a persistent needy state.
     void reminderDue(uint32_t now){
         if(focusWanted)return;
-        startActivity(Activity::Curious,now,1700,position(now));
+        startActivity(Activity::Curious,now,1700,position(now));setClip(Clip::Listen,now);
     }
     void react(Action a,uint32_t now){
         if(focusWanted)return;
@@ -121,7 +121,7 @@ public:
     void setFocusPaused(bool paused,uint32_t now){
         if(!paused)return;
         focusWanted=false;
-        if(focusReading){focusReading=false;startActivity(Activity::Curious,now,1900,position(now));}
+        if(focusReading){focusReading=false;startActivity(Activity::Curious,now,1900,position(now));setClip(Clip::Listen,now);}
     }
     void tick(const Pet& pet,uint32_t now,bool night){
         if(!initialized)begin(now,1);
