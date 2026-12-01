@@ -1,9 +1,9 @@
 name: PocketPal validation
 on:
   push:
-    branches: [main, feat/rabbit-foundation]
+    branches: [main, feat/rabbit-foundation, feat/motion-sense-productivity]
   pull_request:
-    branches: [main]
+    branches: [main, feat/rabbit-foundation]
   workflow_dispatch:
 permissions:
   contents: read
