@@ -52,7 +52,7 @@ The exact menu migration should be done against the current renderer and route h
 
 ### v1.5 (after physical tuning)
 - [x] Focus duration selector using left/right tilt across the existing 5, 15, 25, 45 and 60 minute presets; forward tilt previews the selection; the physical button starts the session.
-- [ ] Custom 5-minute increments beyond the current presets.
+- [x] Full 5-minute focus increments from 5 through 120 minutes (24 selectable durations).
 - Short rotational flick to move between contextual views (gyro rate, not compass heading).
 - Desk knock wake and gentle rocking.
 - Better pickup/put-down confidence based on stable desk baseline and movement transitions.
@@ -114,7 +114,7 @@ The device remains glanceable and tactile. Safari remains the management/control
 - [x] Home tilt-right opens Today at Focus; tilt-left opens Today at Tasks.
 - [x] Safari productivity state exposes the pending reminder until it is handled.
 - [x] OLED Help includes a motion gesture hint.
-- [x] Focus setup is presented as a dedicated duration dial; left/right tilt selects a preset, forward tilt previews it, and only the physical button starts the session.
+- [x] Focus setup is presented as a dedicated duration dial; left/right tilt selects any five-minute increment from 5 to 120 minutes, forward tilt previews it, and only the physical button starts the session.
 - [x] Focus completion has a distinct companion celebration using the existing Play/Binky activity instead of the generic greeting reaction. Focus start/resume already switches the rabbit into its reading activity through the existing Life focus state.
 - [x] Focus pause has its own one-shot look-up reaction; resuming returns the rabbit to reading without replaying the pause animation.
 - [x] Completed tasks and fully completed habits trigger short, distinct companion reactions from both OLED and Safari productivity actions. Partial habit progress does not trigger a completion celebration.
@@ -131,7 +131,7 @@ Still requires physical verification: sensor-absent boot, cold boot with the GY-
 3. **Contextual productivity:** Today dashboard footer, reminder queue delivery independent of current page, focus suppression and reminder deferral.
 4. **Companion reactions:** focus reading, pause, completion, task completion, habit completion and calm reminder attention are wired into existing Life activities; continue with pickup/put-down polish.
 5. **Burrow and Today dashboards:** compact Burrow footer and Today overview implemented; validate legibility and information priority on the physical 128×64 OLED.
-6. **Focus dial and advanced gestures:** initial preset-based dial is implemented; validate on-device before adding custom increments, rotation, or gesture sequences.
+6. **Focus dial and advanced gestures:** the 24-stop 5–120 minute dial is implemented; continue with useful focus-session controls and contextual productivity interactions before adding rotation or gesture sequences.
 7. **Navigation and web alignment:** launcher now prioritizes Today and separates Buddy from optional Explore; validate navigation ergonomics and keep Safari as the management centre.
 8. **Validation:** native tests, firmware build, browser checks, cold boot with sensor attached, sensor-absent boot, I2C coexistence, OLED frame timing, focus/reminder regression, physical threshold tuning.
 
