@@ -61,10 +61,10 @@ The exact menu migration should be done against the current renderer and route h
 - Gesture sequences and circular motion only after false-positive data is collected.
 
 ## Contextual behaviour
-- **Today:** tilt to browse incomplete tasks/habits; forward tilt previews; button confirms/open; shake may shuffle a suggestion.
+- **Today:** a tilt from the Burrow enters the Today group; left/right browses; forward opens a navigation destination or previews an action/list item; backward returns. The button remains the only path to execute work actions.
 - **Habits:** browse and preview progress; button confirms any progress/completion.
 - **Focus setup:** tilt adjusts duration before starting; button starts. Active focus ignores ordinary navigation gestures.
-- **Reminders:** motion may preview/open the reminder; snooze/dismiss requires explicit button action.
+- **Reminders:** a due reminder remains visible until handled; forward tilt may open the reminder view, but snooze/dismiss requires explicit button action.
 - **Companion:** pickup makes the rabbit notice; slow rocking can look curious; a shake can trigger a brief surprised reaction; put-down settles the rabbit. No guilt, shame or care penalties.
 
 ## Sensor pipeline
@@ -84,7 +84,9 @@ Use the existing Life system and sprite clips. Add semantic reactions for pickup
 Use existing HapticEngine effects for navigation, selection, home, focus, reminder and completion. Do not simply increase PWM values: first verify actuator type, mounting, supply, mechanical coupling and the current servo-style 50 Hz driver. Preserve the existing dedicated haptic task and focus/quiet gating.
 
 ## Reminders and dashboard
-Review SmartReminders delivery so reminders are queued even when the user is inside another page. Do not interrupt active focus with routine reminders; defer them and surface a compact pending indicator. The current home-only reminder delivery gate is a known integration point to inspect. The dashboard should show the next useful item without requiring navigation.
+The first implementation now checks SmartReminders regardless of the current navigation page. It does not interrupt an active focus session. A due reminder remains pending until opened, snoozed, dismissed or invalidated; the Home view shows its action overlay and other OLED pages show a compact pending indicator. Safari's productivity API exposes the pending reminder until it is handled.
+
+The Burrow footer now prioritizes paused-focus state, then the first incomplete task in task order, then the first scheduled incomplete habit, and finally the rabbit's ambient activity. This intentionally does not imply due dates or task priorities that the current model does not store.
 
 ## Safari companion responsibilities
 The device remains glanceable and tactile. Safari remains the management/control centre for creating and editing tasks, configuring habits and schedules, reviewing history, and changing settings. Do not duplicate the full web management interface on the OLED.
