@@ -935,7 +935,7 @@ void drawMemory(uint32_t now){
     display.drawStr(34,47,"2x to play");
 }
 
-void drawTodayOverview(uint32_t now){
+void drawTodayOverview(){
     const unsigned total=todayWorkTotal(),done=todayWorkDone();
     meter(2,13,124,done,total?total:1);
     char line[32];snprintf(line,sizeof(line),"%u/%u complete  %u tasks  %u habits",done,total,todayTaskCount(),todayHabitCount());
@@ -982,7 +982,7 @@ void drawNavigation(uint32_t now){
         tile(0,33,63,21,"Explore",adventure.ready(utcNow())?"Loot ready":adventure.active()?"Away":"Optional",5,nav.index==2);
         tile(65,33,63,21,"Device","Settings",9,nav.index==3);
     }else if(nav.page==Page::TodayGroup){
-        drawTodayOverview(now);
+        drawTodayOverview();
     }else if(nav.page==Page::Habits||nav.page==Page::Tasks){
         drawChecklist(now,count);
     }else if(nav.page==Page::Garden){drawGarden(now);
