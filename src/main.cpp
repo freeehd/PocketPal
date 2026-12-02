@@ -33,6 +33,9 @@
 #include "Life.h"
 #include "SpriteBlitter.h"
 #include <time.h>
+#ifndef POCKETPAL_I2C_SET_CLOCK
+#define POCKETPAL_I2C_SET_CLOCK 1
+#endif
 #ifndef POCKETPAL_I2C_HZ
 #define POCKETPAL_I2C_HZ 400000UL
 #endif
@@ -1194,9 +1197,17 @@ void setup(){
     pinMode(POCKETPAL_FSR_RETURN,OUTPUT_OPEN_DRAIN);digitalWrite(POCKETPAL_FSR_RETURN,LOW);
     Serial.printf("\n[PocketPal] Boot; reset reason=%d, free heap=%lu\n",int(esp_reset_reason()),(unsigned long)ESP.getFreeHeap());
     Serial.println("[boot] Initializing OLED");display.setBusClock(POCKETPAL_I2C_HZ);display.begin();display.setContrast(90);
+    // The boot log showed esp32-hal-i2c bringing the master up at 100000 Hz even
+    // though U8g2 was told to use 400 kHz, so a full SH1106 frame cost ~30 ms
+    // (measured avg_us=30701) and crowded the 50 Hz motion window. Re-assert the
+    // documented clock on the shared bus; set POCKETPAL_I2C_SET_CLOCK=0 to A/B it.
+    #if POCKETPAL_I2C_SET_CLOCK
+    Wire.setClock(POCKETPAL_I2C_HZ);
+    Serial.printf("[boot] Shared I2C master requested at %lu Hz\n",(unsigned long)POCKETPAL_I2C_HZ);
+    #endif
     // The MPU6050 shares the OLED's already-initialized I2C bus. It is optional:
     // a missing sensor must never prevent normal PocketPal startup.
-    if(motion.begin(Wire))Serial.println("[motion] MPU6050 ready on shared I2C bus");
+    if(motion.begin(Wire))Serial.println("[motion] transport up on shared I2C bus; gestures arm after the neutral pose is acquired");
     else Serial.println("[motion] MPU6050 unavailable; button and FSR controls remain active");
     Serial.println("[boot] Opening preferences");prefsOK=prefs.begin("pocketpal",false);if(prefsOK){loadPet();loadHapticSettings();apPassword=prefs.getString("admin","");ssid=prefs.getString("ssid","");wifiPass=prefs.getString("wifi-pass","");}
     else {saveFault=true;Serial.println("[boot] Preferences unavailable; setup will not persist");}
@@ -1215,10 +1226,17 @@ void setup(){
 }
 void loop(){
     server.handleClient();uint32_t now=millis();pollFSR(now);now=millis();
+    // Where the input policy lives now. Setup mode blocks all motion; an active or
+    // paused focus session blocks navigation but keeps companion reactions. Both are
+    // counted inside MotionCore, so serial can distinguish "not recognised" from
+    // "recognised but not allowed" instead of silently discarding it.
+    motion.setCompanionAllowed(!setupMode);
+    motion.setNavigationAllowed(!setupMode&&!work.focusDeadline&&!work.focusPaused);
     motion.tick(now);
+    motion.report(now);
     for(MotionEvent event=motion.takeEvent();event!=MotionEvent::None;event=motion.takeEvent()){
         // Motion is strictly navigation/preview input. It never executes a menu action.
-        if(setupMode)continue;
+        Serial.printf("[motion] event=%s page=%d\n",motionEventName(event),int(nav.page));
         if(event==MotionEvent::Pickup){
             life.greet(now);feedback(Effect::Heartbeat,FeedbackSource::Ambient);continue;
         }
@@ -1226,7 +1244,6 @@ void loop(){
             if(nav.page!=Page::Home)nav.enter(Page::Home,now);
             feedback(Effect::Soft,FeedbackSource::Ambient);continue;
         }
-        if(work.focusDeadline||work.focusPaused)continue;
         if(event==MotionEvent::TiltLeft||event==MotionEvent::TiltRight){
             if(nav.page==Page::Home){
                 nav.push(Page::TodayGroup,now,event==MotionEvent::TiltRight?0:2);
@@ -1280,7 +1297,7 @@ void loop(){
     tickWork();tickWeather();
     nav.tick(millis());
     life.tick(pet,millis(),nightTime());
-    if(uint32_t(now-lastDiagnostic)>=5000){lastDiagnostic=now;Serial.printf("[animation] frames=%lu transfers=%lu unchanged=%lu avg_us=%lu peak_us=%lu missed=%lu bus=%lu\n",(unsigned long)displayFrames,(unsigned long)displayTransfers,(unsigned long)displaySkipped,(unsigned long)(displayTransfers?displayMicros/displayTransfers:0),(unsigned long)displayPeak,(unsigned long)missedFrames,(unsigned long)POCKETPAL_I2C_HZ);missedFrames=0;displayFrames=displayTransfers=displaySkipped=displayMicros=displayPeak=0;Serial.printf("[status] uptime=%lus heap=%lu mode=%d STA=%d AP=%s clients=%u IP=%s\n",(unsigned long)(now/1000),(unsigned long)ESP.getFreeHeap(),int(WiFi.getMode()),int(WiFi.status()),apReady?"ready":"off",unsigned(WiFi.softAPgetStationNum()),(setupMode?WiFi.softAPIP():WiFi.localIP()).toString().c_str());}if(restarting&&uint32_t(now-restartAt)>1000){hapticSettings.enabled=false;hapticApply();ESP.restart();}
+    if(uint32_t(now-lastDiagnostic)>=5000){lastDiagnostic=now;Serial.printf("[animation] frames=%lu transfers=%lu unchanged=%lu avg_us=%lu peak_us=%lu missed=%lu buscfg=%lu\n",(unsigned long)displayFrames,(unsigned long)displayTransfers,(unsigned long)displaySkipped,(unsigned long)(displayTransfers?displayMicros/displayTransfers:0),(unsigned long)displayPeak,(unsigned long)missedFrames,(unsigned long)POCKETPAL_I2C_HZ);missedFrames=0;displayFrames=displayTransfers=displaySkipped=displayMicros=displayPeak=0;Serial.printf("[status] uptime=%lus heap=%lu mode=%d STA=%d AP=%s clients=%u IP=%s\n",(unsigned long)(now/1000),(unsigned long)ESP.getFreeHeap(),int(WiFi.getMode()),int(WiFi.status()),apReady?"ready":"off",unsigned(WiFi.softAPgetStationNum()),(setupMode?WiFi.softAPIP():WiFi.localIP()).toString().c_str());}if(restarting&&uint32_t(now-restartAt)>1000){hapticSettings.enabled=false;hapticApply();ESP.restart();}
     if(uint32_t(now-lastMinute)>=60000){lastMinute+=60000;pet.minute();dirty=true;}
     if(dirty&&uint32_t(millis()-lastSave)>=(saveFault?5000u:60000u))savePet(saveFault?"retry":"periodic");
     if(setupMode){
