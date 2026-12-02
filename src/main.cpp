@@ -47,6 +47,7 @@ uint32_t nextFrameUs=0,missedFrames=0;
 #include <cstring>
 #include "PressInput.h"
 #include "MotionSense.h"
+#include "MotionUi.h"
 #ifndef POCKETPAL_FSR_SENSE
 #define POCKETPAL_FSR_SENSE 0
 #endif
@@ -98,6 +99,10 @@ bool qrReady=false, manualSetupView=false, showQR=true;
 uint32_t setupViewAt=0;
 GestureInput fsr;
 MotionSense motion;
+MotionSettings motionSettings;
+// Single source of truth for "what can motion do right now", shared by the OLED
+// hints, the Settings detail line and the Safari panel so they cannot disagree.
+MotionInputState motionUiState(){return motionInputState(motion.available(),motionSettings.enabled,motion.state().baselineArmed(),motion.state().navigationAllowed());}
 void navigate(Gesture g,uint32_t now);
 int activeSaveSlot=-1;
 uint32_t saveGeneration=0;
@@ -142,6 +147,22 @@ bool saveHapticSettings(const HapticSettings& s){
     if(!prefsOK||!s.valid())return false;
     uint8_t b[16]={},check[16];b[0]=(s.enabled?1:0)|(s.web?2:0)|(s.ambient?4:0)|(s.quiet?8:0)|(s.instant?16:0);b[1]=s.intensity;b[2]=s.profile;b[3]=s.kick;put16(b+4,s.center);put16(b+6,s.amplitude);b[8]=1;write32(b+12,saveCRC(b,12));
     return prefs.putBytes("haptic-v1",b,sizeof(b))==sizeof(b)&&prefs.getBytes("haptic-v1",check,sizeof(check))==sizeof(check)&&memcmp(b,check,sizeof(b))==0;
+}
+void applyMotionSettings(){
+    motion.setInputEnabled(motionSettings.enabled);
+    const MotionTuning tuning=motionTuning(motionSettings.sensitivity);
+    motion.setTuning(tuning.enterDeg,tuning.exitDeg,tuning.settleMs);
+}
+// Separate versioned record. The V8 gameplay save is never touched by motion.
+void loadMotionSettings(){
+    uint8_t b[MOTION_PREFS_SIZE]={};MotionSettings s;
+    if(!prefsOK||prefs.getBytesLength("motion-v1")!=sizeof(b)||prefs.getBytes("motion-v1",b,sizeof(b))!=sizeof(b)||!decodeMotion(b,sizeof(b),s))return;
+    motionSettings=s;applyMotionSettings();
+}
+bool saveMotionSettings(const MotionSettings& s){
+    if(!prefsOK||!s.valid())return false;
+    uint8_t b[MOTION_PREFS_SIZE],check[MOTION_PREFS_SIZE];encodeMotion(s,b);
+    return prefs.putBytes("motion-v1",b,sizeof(b))==sizeof(b)&&prefs.getBytes("motion-v1",check,sizeof(check))==sizeof(check)&&memcmp(b,check,sizeof(b))==0;
 }
 bool feedback(Effect e,FeedbackSource src=FeedbackSource::Button,const char* label=nullptr){
     if(e==Effect::Silent)return false;
@@ -367,6 +388,8 @@ void drawHomeHeader(uint32_t utc){
         left-=display.getStrWidth(wx);display.drawStr(left,7,wx);left-=11;weatherIcon(left,0,kind,weather.day);
     }else{left-=15;display.drawStr(left,7,"--");}}
     if(WiFi.status()==WL_CONNECTED&&left>6){left-=6;display.drawPixel(left+2,3);display.drawHLine(left,5,5);}
+    // Tiny chevron only when tilt browsing is actually available right now.
+    if(motionUiState()==MotionInputState::Ready&&left>5){left-=5;display.drawPixel(left+1,2);display.drawPixel(left+2,3);display.drawPixel(left+1,4);}
     char name[17];snprintf(name,sizeof(name),"%s",pet.name);while(name[0]&&display.getStrWidth(name)>left-2)name[strlen(name)-1]=0;display.drawStr(0,7,name);
 }
 
@@ -709,8 +732,8 @@ void mutateWork(){
 
 
 struct MenuCard {char title[26],detail[26];uint8_t icon;};
-const Page ROOT_PAGES[]={Page::Care,Page::Focus,Page::Habits,Page::Tasks,Page::Quests,Page::World,Page::Bag,Page::Shop,Page::Stats,Page::Settings,Page::Network,Page::Studio,Page::Help,Page::Garden,Page::LakeGroup,Page::Workshop,Page::Fishing,Page::Aquarium,Page::Craft,Page::Games,Page::Haptics};
-const char* ROOT_NAMES[]={"Care","Focus","Habits","Tasks","Quests","Adventures","Inventory","Shop","Rabbit stats","Settings","Network","Animation studio","How to use","Garden","Lake","Workshop","Fishing","Aquarium","Crafting","Memory game","Haptics"};
+const Page ROOT_PAGES[]={Page::Care,Page::Focus,Page::Habits,Page::Tasks,Page::Quests,Page::World,Page::Bag,Page::Shop,Page::Stats,Page::Settings,Page::Network,Page::Studio,Page::Help,Page::Garden,Page::LakeGroup,Page::Workshop,Page::Fishing,Page::Aquarium,Page::Craft,Page::Games,Page::Haptics,Page::Motion};
+const char* ROOT_NAMES[]={"Care","Focus","Habits","Tasks","Quests","Adventures","Inventory","Shop","Rabbit stats","Settings","Network","Animation studio","How to use","Garden","Lake","Workshop","Fishing","Aquarium","Crafting","Memory game","Haptics","Motion"};
 // Put the user's day first: the launcher is a productivity surface, not a pet-game hub.
 const Page LAUNCH[]={Page::TodayGroup,Page::RabbitGroup,Page::WorldGroup,Page::DeviceGroup};
 const char* LAUNCH_NAMES[]={"Today","Buddy","Explore","Device"};
@@ -744,7 +767,7 @@ void toast(const char* text,uint32_t now){snprintf(toastText,sizeof(toastText),"
 unsigned menuCount(Page page){
     unsigned n=0;if(groupItems(page,n))return n;
     switch(page){case Page::Root:return 4;case Page::Care:return 4;case Page::Focus:return work.focusDeadline||work.focusPaused?2:24;
-    case Page::Habits:case Page::Tasks:return listCount(page);case Page::Quests:return 2;case Page::World:return adventure.active()?1:LOCATIONS;case Page::Bag:return ITEMS;case Page::Shop:return 3;case Page::Settings:return 4;case Page::Haptics:return 4;case Page::Reminder:return 3;case Page::Stats:return 1;case Page::Network:return 2;case Page::Studio:return uint8_t(Clip::Count);case Page::Help:return 4;case Page::Confirm:return 2;case Page::Garden:return 4;case Page::Craft:return RECIPES;case Page::Fishing:return 1;case Page::Aquarium:return 1;case Page::Games:return adventure.gamePhase==2?4:1;default:return 1;}
+    case Page::Habits:case Page::Tasks:return listCount(page);case Page::Quests:return 2;case Page::World:return adventure.active()?1:LOCATIONS;case Page::Bag:return ITEMS;case Page::Shop:return 3;case Page::Settings:return 5;case Page::Haptics:return 4;case Page::Motion:return 3;case Page::Reminder:return 3;case Page::Stats:return 1;case Page::Network:return 2;case Page::Studio:return uint8_t(Clip::Count);case Page::Help:return 4;case Page::Confirm:return 2;case Page::Garden:return 4;case Page::Craft:return RECIPES;case Page::Fishing:return 1;case Page::Aquarium:return 1;case Page::Games:return adventure.gamePhase==2?4:1;default:return 1;}
 }
 const char* pageName(Page page){for(unsigned i=0;i<4;i++)if(LAUNCH[i]==page)return LAUNCH_NAMES[i];for(unsigned i=0;i<sizeof(ROOT_PAGES)/sizeof(ROOT_PAGES[0]);i++)if(ROOT_PAGES[i]==page)return ROOT_NAMES[i];return page==Page::Root?"PocketPal":page==Page::Confirm?"Are you sure?":page==Page::Reminder?"Reminder":"PocketPal";}
 MenuCard card(Page page,unsigned i){
@@ -766,11 +789,15 @@ MenuCard card(Page page,unsigned i){
     case Page::Bag:c.icon=6;snprintf(c.title,sizeof(c.title),"%s",itemName(i));snprintf(c.detail,sizeof(c.detail),"%u collected",unsigned(adventure.items[i]));break;
     case Page::Shop:c.icon=7;snprintf(c.title,sizeof(c.title),"%s",SHOP_NAMES[i]);if(work.owned&(1<<i))snprintf(c.detail,sizeof(c.detail),"%s",work.equipped&(1<<i)?"Placed - 2x remove":"Owned - 2x place");else snprintf(c.detail,sizeof(c.detail),"%lu coins (have %lu)",(unsigned long)shopPrice(i),(unsigned long)pet.coins);break;
     case Page::Haptics:c.icon=9;snprintf(c.title,sizeof(c.title),"%s",i==0?"Haptics":i==1?"Intensity":i==2?"Profile":"Test knock");if(i==0)snprintf(c.detail,sizeof(c.detail),"%s",hapticSettings.enabled?"On - 2x off":"Off - 2x on");else if(i==1)snprintf(c.detail,sizeof(c.detail),"%u%% - 2x cycle",unsigned(hapticSettings.intensity));else if(i==2)snprintf(c.detail,sizeof(c.detail),"%s",hapticSettings.profile==0?"Soft":hapticSettings.profile==1?"Balanced":"Expressive");else snprintf(c.detail,sizeof(c.detail),"2x preview");break;
-    case Page::Settings:c.icon=9;if(i==3){snprintf(c.title,sizeof(c.title),"Haptics");snprintf(c.detail,sizeof(c.detail),"Feedback settings");}else if(i==0){snprintf(c.title,sizeof(c.title),"Brightness");snprintf(c.detail,sizeof(c.detail),"%s - 2x cycle",adventure.brightness==30?"Dim":adventure.brightness==90?"Normal":"Bright");}else{snprintf(c.title,sizeof(c.title),"%s",i==1?"I'm home":"I'm away");snprintf(c.detail,sizeof(c.detail),"Presence: %s",presence);}break;
+    case Page::Settings:c.icon=9;if(i==4){snprintf(c.title,sizeof(c.title),"Motion");snprintf(c.detail,sizeof(c.detail),"%s",motionStateLabel(motionUiState()));}else if(i==3){snprintf(c.title,sizeof(c.title),"Haptics");snprintf(c.detail,sizeof(c.detail),"Feedback settings");}else if(i==0){snprintf(c.title,sizeof(c.title),"Brightness");snprintf(c.detail,sizeof(c.detail),"%s - 2x cycle",adventure.brightness==30?"Dim":adventure.brightness==90?"Normal":"Bright");}else{snprintf(c.title,sizeof(c.title),"%s",i==1?"I'm home":"I'm away");snprintf(c.detail,sizeof(c.detail),"Presence: %s",presence);}break;
+    case Page::Motion:c.icon=9;snprintf(c.title,sizeof(c.title),"%s",i==0?"Motion input":i==1?"Sensitivity":"Re-centre pose");
+        if(i==0)snprintf(c.detail,sizeof(c.detail),"%s",motionSettings.enabled?"On - 2x off":"Off - 2x on");
+        else if(i==1)snprintf(c.detail,sizeof(c.detail),"%s - 2x cycle",motionSensitivityName(motionSettings.sensitivity));
+        else snprintf(c.detail,sizeof(c.detail),"%s","Use this resting pose");break;
     case Page::Stats:{const char* names[]={"Happiness","Energy","Fullness","Friendship"};unsigned values[]={pet.happiness,pet.energy,pet.fullness,pet.bond};c.icon=8;snprintf(c.title,sizeof(c.title),"%s",names[i]);snprintf(c.detail,sizeof(c.detail),"%u / 100",values[i]);break;}
     case Page::Network:c.icon=10;snprintf(c.title,sizeof(c.title),"%s",i?"Web login":"Web address");if(i)snprintf(c.detail,sizeof(c.detail),"sahoor / 1209");else snprintf(c.detail,sizeof(c.detail),"%s",WiFi.localIP().toString().c_str());break;
     case Page::Studio:c.icon=11;snprintf(c.title,sizeof(c.title),"%s",CLIP_NAMES[i]);snprintf(c.detail,sizeof(c.detail),"%s",work.focusDeadline?"Pause focus first":"2x preview on OLED");break;
-    case Page::Help:c.icon=12;snprintf(c.title,sizeof(c.title),"%s",i==0?"Tap once":i==1?"Tap twice":i==2?"Hold":"Tilt / pick up");snprintf(c.detail,sizeof(c.detail),"%s",i==0?"Next / pet at home":i==1?"Select / open menu":i==2?"Back / focus at home":"Browse Today / preview");break;
+    case Page::Help:c.icon=12;snprintf(c.title,sizeof(c.title),"%s",i==0?"Tap once":i==1?"Tap twice":i==2?"Hold":"Tilt / pick up");snprintf(c.detail,sizeof(c.detail),"%s",i==0?"Next / pet at home":i==1?"Select / open menu":i==2?"Back / focus at home":"Browse; 2x select");break;
     case Page::Craft:c.icon=7;snprintf(c.title,sizeof(c.title),"%s",recipeName(i));snprintf(c.detail,sizeof(c.detail),"%s",(adventure.crafted&(1u<<i))?(adventure.placed&(1u<<i)?"Placed - 2x remove":"Owned - 2x place"):recipeCost(i));break;
     case Page::Confirm:c.icon=4;snprintf(c.title,sizeof(c.title),"%s",i?"Yes, confirm":"No, go back");if(confirmPage==Page::Shop)snprintf(c.detail,sizeof(c.detail),"%s: %lu coins",SHOP_NAMES[confirmIndex],(unsigned long)shopPrice(confirmIndex));else if(confirmPage==Page::Focus)snprintf(c.detail,sizeof(c.detail),"Cancel focus timer");else if(confirmPage==Page::Craft)snprintf(c.detail,sizeof(c.detail),"%s",recipeName(confirmIndex));else snprintf(c.detail,sizeof(c.detail),"%s: %lu min",locationName(confirmIndex),(unsigned long)tripMinutes(confirmIndex));break;
     default:break;
@@ -1004,6 +1031,28 @@ void drawNavigation(uint32_t now){
         fitText(2,19,124,reminderText);const char* names[]={"Open checklist","Snooze 10 min","Dismiss"};for(unsigned i=0;i<3;i++){int y=22+int(i)*11;selectedBox(0,y,128,10,nav.index==i);display.drawStr(3,y+8,names[i]);display.setDrawColor(1);}
     }else if(nav.page==Page::Haptics){
         for(unsigned i=0;i<4;i++){MenuCard c=card(nav.page,i);int y=11+int(i)*11;bool on=nav.index==i;selectedBox(0,y,128,10,on);fitText(3,y+8,62,c.title);char v[20];if(i==0)snprintf(v,sizeof(v),"%s",hapticSettings.enabled?"ON":"OFF");else if(i==1)snprintf(v,sizeof(v),"%u%%",unsigned(hapticSettings.intensity));else if(i==2)snprintf(v,sizeof(v),"%s",hapticSettings.profile==0?"Soft":hapticSettings.profile==1?"Balanced":"Expressive");else snprintf(v,sizeof(v),"2x test");rightText(125,y+8,v);display.setDrawColor(1);}
+    }else if(nav.page==Page::Motion){
+        // Glanceable motion health: what the input can do, how far the enclosure
+        // is tilted right now, then the three controls. No modal overlay.
+        const MotionInputState st=motionUiState();
+        char status[24];motionProgressLabel(st,motion.state().baselineProgress(),motion.state().baselineNeed(),status,sizeof(status));
+        fitText(2,18,72,status);
+        // Never present a stale reading as live: with no sensor or with input off
+        // the level shows no marker and the angles read as unknown.
+        const bool live=st!=MotionInputState::Absent&&st!=MotionInputState::Off;
+        char ang[20];if(live)snprintf(ang,sizeof(ang),"R%+d P%+d",int(motion.state().rollAngle()),int(motion.state().pitchAngle()));else snprintf(ang,sizeof(ang),"R-- P--");
+        rightText(126,18,ang);
+        display.drawFrame(2,20,124,4);display.drawVLine(64,19,6);
+        if(live){int mark=64+int(motion.state().rollAngle()*60.0f/45.0f);if(mark<3)mark=3;if(mark>123)mark=123;display.drawBox(mark-1,21,3,2);}
+        const char* labels[]={"Motion input","Sensitivity","Re-centre pose"};
+        for(unsigned i=0;i<3;i++){
+            int y=25+int(i)*10;bool on=nav.index==i;selectedBox(0,y,128,10,on);fitText(3,y+8,72,labels[i]);
+            char v[16];
+            if(i==0)snprintf(v,sizeof(v),"%s",motionSettings.enabled?"ON":"OFF");
+            else if(i==1)snprintf(v,sizeof(v),"%s",motionSensitivityName(motionSettings.sensitivity));
+            else snprintf(v,sizeof(v),"2x now");
+            rightText(125,y+8,v);display.setDrawColor(1);
+        }
     }else if(nav.page==Page::Care){
         const char* names[]={"Feed","Pet","Play","Rest"};const char* subs[]={"Snack","Love","Fun","Nap"};unsigned icons[]={13,0,14,15};
         for(unsigned i=0;i<4;i++)tile((i%2)*65,11+(i/2)*22,63,21,names[i],subs[i],icons[i],nav.index==i);
@@ -1040,7 +1089,7 @@ void drawNavigation(uint32_t now){
             if(i==nav.index)display.drawRBox(x-2,49,5,6,1);
             else display.drawVLine(x,51,2);
         }
-        display.drawStr(2,63,"Tilt +/-5m  /  2x start");
+        display.drawStr(2,63,motionDialHint(motionUiState()));
     }else if(nav.page==Page::Confirm){
         MenuCard c=card(nav.page,nav.index);fitText(3,21,122,c.detail);
         display.drawStr(3,31,"Choose then double tap");
@@ -1063,7 +1112,7 @@ void drawNavigation(uint32_t now){
     if(toastText[0]&&now-toastAt<1800){display.drawBox(0,55,128,9);display.setDrawColor(0);centerLine(62,toastText);display.setDrawColor(1);}
     else if(reminderId>=0&&nav.page!=Page::Reminder&&!work.focusDeadline){
         display.drawHLine(0,55,128);centerLine(63,"Reminder waiting - Hold for home");
-    }else {display.drawHLine(0,55,128);if(!count)centerLine(63,"Hold Back");else if(nav.page==Page::Focus&&!work.focusDeadline&&!work.focusPaused)centerLine(63,"Tilt to set / 2x start");else if(nav.page==Page::Stats||nav.page==Page::Aquarium)centerLine(63,"2 OK / Hold Back");else{display.drawStr(2,63,"1 Next");rightText(65,63,"2 OK");rightText(126,63,"Hold Back");}}
+    }else {display.drawHLine(0,55,128);if(!count)centerLine(63,"Hold Back");else if(nav.page==Page::Focus&&!work.focusDeadline&&!work.focusPaused)centerLine(63,motionDialHint(motionUiState()));else if(nav.page==Page::Stats||nav.page==Page::Aquarium)centerLine(63,"2 OK / Hold Back");else{display.drawStr(2,63,motionBrowseHint(motionUiState()));rightText(65,63,"2 OK");rightText(126,63,"Hold Back");}}
     if(fsr.pressing()){unsigned w=unsigned(fsr.holdElapsed(now)*128/GestureInput::HoldTime);display.drawHLine(0,54,w>128?128:w);}
     else if(fsr.waiting()){display.drawBox(0,53,2,2);display.drawBox(4,53,2,2);}
     else if(now-nav.changedAt<160){unsigned w=uiEase(now-nav.changedAt,160,32);display.drawHLine(0,10,w);}
@@ -1085,6 +1134,17 @@ void executeMenu(Page page,unsigned i,uint32_t now,bool confirmed=false){
     if(page==Page::Help||page==Page::Bag||page==Page::Network){toast("Tap next / hold back",now);feedback(Effect::Soft);return;}
     if(page==Page::Studio){if(work.focusDeadline){toast("Pause focus first",now);feedback(Effect::Error);return;}life.preview(Clip(i),now);nav.enter(Page::Home,now);feedback(Effect::Click);return;}
     if(page==Page::Settings&&i==3){nav.push(Page::Haptics,now);feedback(Effect::Click);return;}
+    if(page==Page::Settings&&i==4){nav.push(Page::Motion,now);feedback(Effect::Click);return;}
+    if(page==Page::Motion){
+        if(i==2){motion.recenter(now);toast("Centring from this pose",now);feedback(Effect::Click);return;}
+        MotionSettings s=motionSettings;
+        if(i==0)s.enabled=!s.enabled;else s.sensitivity=uint8_t((s.sensitivity+1)%3);
+        // Turning motion off must work even if storage is unavailable.
+        if(!s.enabled){motionSettings=s;applyMotionSettings();toast("Motion off",now);feedback(Effect::Soft);return;}
+        if(!saveMotionSettings(s)){toast("Storage unavailable",now);feedback(Effect::Error);return;}
+        motionSettings=s;applyMotionSettings();
+        toast(i==0?"Motion on":motionSensitivityName(s.sensitivity),now);feedback(Effect::Click);return;
+    }
     if(page==Page::Haptics){if(i==3){if(!feedback(Effect::Knock,FeedbackSource::Preview))toast("Preview unavailable",now);else toast("Preview requested",now);return;}HapticSettings s=hapticSettings;if(i==0)s.enabled=!s.enabled;else if(i==1)s.intensity=s.intensity>=100?25:s.intensity<50?50:s.intensity<75?75:100;else s.profile=(s.profile+1)%3;if(!s.enabled){hapticSettings=s;hapticApply();}if(saveHapticSettings(s)){hapticSettings=s;hapticApply();toast("Haptics saved",now);}else toast("Save failed",now);return;}
     if(!prefsOK){toast("Storage unavailable",now);feedback(Effect::Error);return;}
     if(!confirmed&&((page==Page::Shop&&!(work.owned&(1<<i)))||(page==Page::Focus&&(work.focusDeadline||work.focusPaused)&&i==1)||(page==Page::World&&!adventure.active())||(page==Page::Craft&&!(adventure.crafted&(1u<<i))&&adventure.canCraft(i)))){confirmPage=page;confirmIndex=uint8_t(i);confirmRevision=work.revision;nav.confirm(now);feedback(Effect::Click);return;}
@@ -1134,6 +1194,19 @@ void navigate(Gesture g,uint32_t now){
 void sendHaptics(){
     const auto& s=hapticSettings;char b[350];snprintf(b,sizeof(b),"{\"ready\":%s,\"enabled\":%s,\"web\":%s,\"ambient\":%s,\"quiet\":%s,\"instant\":%s,\"intensity\":%u,\"profile\":%u,\"kick\":%u,\"center\":%u,\"amplitude\":%u}",hapticReady?"true":"false",s.enabled?"true":"false",s.web?"true":"false",s.ambient?"true":"false",s.quiet?"true":"false",s.instant?"true":"false",unsigned(s.intensity),unsigned(s.profile),unsigned(s.kick),unsigned(s.center),unsigned(s.amplitude));server.sendHeader("Cache-Control","no-store");server.send(200,"application/json",b);
 }
+void sendMotion(){
+    // Bounded snapshot for the Safari motion panel: state, live tilt and the
+    // counters that explain a gesture that did nothing. No raw sensor stream.
+    const MotionCore& c=motion.state();char b[460];
+    snprintf(b,sizeof(b),"{\"ready\":%s,\"enabled\":%s,\"armed\":%s,\"state\":\"%s\",\"tier\":%u,\"progress\":%u,\"need\":%u,\"sensitivity\":%u,\"roll\":%d,\"pitch\":%d,\"tilt\":%u,\"lifted\":%s,\"flipped\":%s,\"navAllowed\":%s,\"companionAllowed\":%s,\"samples\":%lu,\"events\":%lu,\"gated\":%lu,\"coalesced\":%lu,\"faults\":%lu}",
+        motion.available()?"true":"false",motionSettings.enabled?"true":"false",c.baselineArmed()?"true":"false",
+        motionStateLabel(motionUiState()),unsigned(c.armTier()),unsigned(c.baselineProgress()),unsigned(c.baselineNeed()),
+        unsigned(motionSettings.sensitivity),int(c.rollAngle()),int(c.pitchAngle()),unsigned(c.tiltFromNeutral()),
+        c.isLifted()?"true":"false",c.isFlipped()?"true":"false",c.navigationAllowed()?"true":"false",c.companionAllowed()?"true":"false",
+        (unsigned long)c.sampleCount(),(unsigned long)c.eventCount(),(unsigned long)c.gateCount(),
+        (unsigned long)c.coalesceCount(),(unsigned long)c.faultCount());
+    server.sendHeader("Cache-Control","no-store");server.send(200,"application/json",b);
+}
 void sendWeather(){
     char b[360];bool fresh=weatherLocation.enabled&&weather.fresh(utcNow());
     snprintf(b,sizeof(b),"{\"enabled\":%s,\"ready\":%s,\"fresh\":%s,\"lat\":%.4f,\"lon\":%.4f,\"temp\":%d,\"code\":%u,\"rain\":%u,\"day\":%s,\"fetched\":%lu,\"generation\":%lu}",weatherLocation.enabled?"true":"false",weatherReady?"true":"false",fresh?"true":"false",weatherLocation.lat/10000.0,weatherLocation.lon/10000.0,int(weather.temp),unsigned(weather.code),unsigned(weather.rain),weather.day?"true":"false",(unsigned long)weather.fetched,(unsigned long)weatherLocation.generation);server.sendHeader("Cache-Control","no-store");server.send(200,"application/json",b);
@@ -1145,6 +1218,19 @@ void routes(){
     server.on("/api/weather-sync",HTTP_POST,[]{if(!auth(true))return;uint32_t gen=0,temp=0,code=0,rain=0,day=0;if(!weatherLocation.enabled||!utcNow()||weather.fresh(utcNow())||!numberArg("generation",gen)||gen!=weatherLocation.generation||!numberArg("temp",temp)||temp>155||!numberArg("code",code)||code>99||weatherKind(code)==WeatherKind::Unknown||!numberArg("rain",rain)||(rain>100&&rain!=255)||!numberArg("day",day)||day>1){server.send(400,"application/json","{\"error\":\"invalid weather snapshot\"}");return;}weather.temp=int16_t(int(temp)-90);weather.code=uint8_t(code);weather.rain=uint8_t(rain);weather.day=day;weather.fetched=utcNow();weather.generation=gen;sendWeather();});
     server.on("/api/weather",HTTP_POST,[]{if(!auth(true))return;uint32_t on=0,lat=0,lon=0;if(!prefsOK||!numberArg("enabled",on)||on>1||!numberArg("lat",lat)||lat>1800000||!numberArg("lon",lon)||lon>3600000){server.send(400,"application/json","{\"error\":\"invalid location\"}");return;}int32_t la=int32_t(lat)-900000,lo=int32_t(lon)-1800000;if(!prefs.putBool("weather-on",false)||!prefs.putInt("weather-lat",la)||!prefs.putInt("weather-lon",lo)||!prefs.putBool("weather-on",on!=0)){server.send(503,"application/json","{\"error\":\"location save failed\"}");return;}weatherLocation.enabled=on;weatherLocation.lat=la;weatherLocation.lon=lo;++weatherLocation.generation;weather=WeatherData{};weatherAttempt=0;sendWeather();});
     server.on("/api/haptics",HTTP_GET,[]{if(auth())sendHaptics();});
+    server.on("/api/motion",HTTP_GET,[]{if(auth())sendMotion();});
+    server.on("/api/motion",HTTP_POST,[]{if(!auth(true))return;uint32_t e=0,s=0;
+        if(!numberArg("enabled",e)||e>1||!numberArg("sensitivity",s)||s>2){server.send(400,"application/json","{\"error\":\"invalid motion settings\"}");return;}
+        MotionSettings m;m.enabled=e!=0;m.sensitivity=uint8_t(s);
+        // Disabling always takes effect in RAM, even when storage cannot be written.
+        if(!m.enabled){motionSettings=m;applyMotionSettings();feedback(Effect::Soft,FeedbackSource::Web);sendMotion();return;}
+        if(!saveMotionSettings(m)){server.send(503,"application/json","{\"error\":\"storage unavailable\"}");return;}
+        motionSettings=m;applyMotionSettings();feedback(Effect::Click,FeedbackSource::Web);sendMotion();
+    });
+    server.on("/api/motion-recenter",HTTP_POST,[]{if(!auth(true))return;
+        if(!motion.available()||!motionSettings.enabled){server.send(409,"application/json","{\"error\":\"motion input unavailable\"}");return;}
+        motion.recenter(millis());feedback(Effect::Click,FeedbackSource::Web);sendMotion();
+    });
     server.on("/api/haptics",HTTP_POST,[]{if(!auth(true))return;uint32_t e=0,w=0,a=0,q=0,i=0,p=0,k=0,c=0,amp=0,instant=0;
         if(!numberArg("enabled",e)||e>1||!numberArg("web",w)||w>1||!numberArg("ambient",a)||a>1||!numberArg("quiet",q)||q>1||!numberArg("instant",instant)||instant>1||!numberArg("intensity",i)||i<10||i>100||!numberArg("profile",p)||p>2||!numberArg("kick",k)||(k!=20&&k!=40&&k!=60)||!numberArg("center",c)||c<1400||c>1600||!numberArg("amplitude",amp)||amp<50||amp>400){server.send(400,"application/json","{\"error\":\"invalid calibration\"}");return;}
         HapticSettings s;s.enabled=e;s.web=w;s.ambient=a;s.quiet=q;s.instant=instant;s.intensity=i;s.profile=p;s.kick=k;s.center=c;s.amplitude=amp;if(!s.enabled){hapticSettings=s;hapticApply();}if(!saveHapticSettings(s)){server.send(503,"application/json","{\"error\":\"settings save failed\"}");return;}hapticSettings=s;hapticApply();sendHaptics();});
@@ -1208,8 +1294,9 @@ void setup(){
     // The MPU6050 shares the OLED's already-initialized I2C bus. It is optional:
     // a missing sensor must never prevent normal PocketPal startup.
     if(motion.begin(Wire))Serial.println("[motion] transport up on shared I2C bus; gestures arm after the neutral pose is acquired");
+    applyMotionSettings();
     else Serial.println("[motion] MPU6050 unavailable; button and FSR controls remain active");
-    Serial.println("[boot] Opening preferences");prefsOK=prefs.begin("pocketpal",false);if(prefsOK){loadPet();loadHapticSettings();apPassword=prefs.getString("admin","");ssid=prefs.getString("ssid","");wifiPass=prefs.getString("wifi-pass","");}
+    Serial.println("[boot] Opening preferences");prefsOK=prefs.begin("pocketpal",false);if(prefsOK){loadPet();loadHapticSettings();loadMotionSettings();apPassword=prefs.getString("admin","");ssid=prefs.getString("ssid","");wifiPass=prefs.getString("wifi-pass","");}
     else {saveFault=true;Serial.println("[boot] Preferences unavailable; setup will not persist");}
     display.setContrast(adventure.brightness);
     if(apPassword.length()!=16){char b[17];snprintf(b,sizeof(b),"%08lx%08lx",(unsigned long)esp_random(),(unsigned long)esp_random());apPassword=b;if(prefsOK)prefs.putString("admin",apPassword);}
@@ -1230,6 +1317,7 @@ void loop(){
     // paused focus session blocks navigation but keeps companion reactions. Both are
     // counted inside MotionCore, so serial can distinguish "not recognised" from
     // "recognised but not allowed" instead of silently discarding it.
+    applyMotionSettings();
     motion.setCompanionAllowed(!setupMode);
     motion.setNavigationAllowed(!setupMode&&!work.focusDeadline&&!work.focusPaused);
     motion.tick(now);
