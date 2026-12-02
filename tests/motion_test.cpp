@@ -143,7 +143,17 @@ int main(){
       for(unsigned i=0;i<200;i++){ if(s.t(30,0,0.0f,i%2?1.25f:0.75f)!=MotionEvent::None) ++nav; }
       assert(nav==0); }
 
-    // 13. flip detection needs a sustained inverted, settled pose.
+    // 13. sensitivity moves the deliberate-tilt threshold and the settle window,
+    //     and nothing else: a 12 degree tilt browses on Bold and does not on Gentle.
+    { Sim s; s.c.setTuning(10.0f,5.0f,180); s.hold(0,0,40);
+      assert(s.count(12,0,40,MotionEvent::TiltRight)==1); }
+    { Sim s; s.c.setTuning(18.0f,9.0f,400); s.hold(0,0,40);
+      assert(s.count(12,0,60,MotionEvent::TiltRight)==0);
+      // the safety gate is untouched by sensitivity
+      s.c.setNavigationAllowed(false);
+      assert(s.count(30,0,80,MotionEvent::TiltRight)==0&&s.c.gateCount()>0); }
+
+    // 14. flip detection needs a sustained inverted, settled pose.
     { Sim s; s.hold(0,0,40); s.hold(0,0,3,0.0f,1.4f);
       assert(s.count(0,175,60,MotionEvent::FlipOver)==1);
       assert(s.c.isFlipped());
