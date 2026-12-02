@@ -16,8 +16,9 @@ static const uint32_t DT=MotionCore::SampleIntervalMs;
 // A real lift also produces gyro spikes; the transient is modelled with `mag`
 // because that is what the classifier's movement test reacts to here.
 //
-// Device-frame axes: x right, y up the screen face (toward the top edge), z out
-// of the screen. Screen flat and upright, gravity reads (0,0,+1).
+// PocketPal axes: X runs vertically toward the OLED / bottom edge; Y runs
+// horizontally left/right across the device; Z points toward the user.
+// Screen flat and upright, gravity reads (0,0,+1).
 // The pitch argument follows the classifier's sign convention: POSITIVE means
 // the top edge tilts AWAY from the user (leaning back), NEGATIVE tips it TOWARD
 // the user (forward, like nodding yes). In that gesture the gravity vector falls
@@ -69,11 +70,11 @@ int main(){
     { const MotionVector3 x=mpu6050ToPocketPal({1,0,0});
       const MotionVector3 y=mpu6050ToPocketPal({0,1,0});
       const MotionVector3 z=mpu6050ToPocketPal({0,0,1});
-      assert(x.x==0&&x.y==-1&&x.z==0);
-      assert(y.x==-1&&y.y==0&&y.z==0);
+      assert(x.x==1&&x.y==0&&x.z==0);
+      assert(y.x==0&&y.y==1&&y.z==0);
       assert(z.x==0&&z.y==0&&z.z==-1);
       const MotionVector3 v=mpu6050ToPocketPal({12,-4,2});
-      assert(v.x==4&&v.y==-12&&v.z==-2);
+      assert(v.x==12&&v.y==-4&&v.z==-2);
     }
 
 
