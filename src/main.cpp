@@ -1040,6 +1040,10 @@ void drawNavigation(uint32_t now){
         // Never present a stale reading as live: with no sensor or with input off
         // the level shows no marker and the angles read as unknown.
         const bool live=st!=MotionInputState::Absent&&st!=MotionInputState::Off;
+        // Pitch sign convention (MotionCore): positive = top edge tilting AWAY
+        // from the user (leaning back -> TiltBack), negative = tilting TOWARD the
+        // user (forward, like nodding yes -> TiltForward). The R/P readout below
+        // shows exactly what the classifier decided, so P- means "tipped forward".
         char ang[20];if(live)snprintf(ang,sizeof(ang),"R%+d P%+d",int(motion.state().rollAngle()),int(motion.state().pitchAngle()));else snprintf(ang,sizeof(ang),"R-- P--");
         rightText(126,18,ang);
         display.drawFrame(2,20,124,4);display.drawVLine(64,19,6);
