@@ -11,7 +11,11 @@
 // and reverse Z because the package face points away from the user.
 // Apply identically to accelerometer and gyroscope before calibration.
 namespace pocketpal {
-struct MotionVector3 { float x=0.0f, y=0.0f, z=0.0f; };
+struct MotionVector3 {
+    float x, y, z;
+    MotionVector3() : x(0.0f), y(0.0f), z(0.0f) {}
+    MotionVector3(float px, float py, float pz) : x(px), y(py), z(pz) {}
+};
 inline MotionVector3 mpu6050ToPocketPal(MotionVector3 sensor) {
     return MotionVector3{sensor.x, sensor.y, -sensor.z};
 }
