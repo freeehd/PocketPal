@@ -49,11 +49,14 @@ inline const char* motionEventName(MotionEvent e) {
     }
 }
 
-// Pickup/PutDown are companion reactions and stay alive during focus, exactly as
-// before; every other event is navigation/preview and is suppressed by focus or
+// Pickup/PutDown/FlipOver/Unflip are companion reactions: they acknowledge the
+// physical handling of the device (a wave when picked up, a settle when put down,
+// a sleep when turned face-down) and stay alive during focus, exactly as before.
+// Every other event is navigation/preview/tap input and is suppressed by focus or
 // setup mode.
 inline bool isCompanionEvent(MotionEvent e) {
-    return e==MotionEvent::Pickup||e==MotionEvent::PutDown;
+    return e==MotionEvent::Pickup||e==MotionEvent::PutDown||
+           e==MotionEvent::FlipOver||e==MotionEvent::Unflip;
 }
 
 class MotionCore {
@@ -64,7 +67,14 @@ public:
     static constexpr float HeldDeg=24.0f;               // considered "in hand"
     static constexpr uint32_t NavGapMs=180, CompanionGapMs=300, TapGapMs=60, ShakeGapMs=700;
     static constexpr uint32_t SettleMs=250, PutDownMs=900, FlipMs=350, DoubleTapMs=320, IntentValidMs=400;
-    static constexpr float TapDeltaG=0.85f, ShakeEnergy=115.0f;
+    // A tap is a sharp acceleration TRANSIENT (a finger flick on the plush), not a
+    // sustained force: the spike must decay back within TapDecayMs. The previous
+    // rule fired on any |Δ|a| > 0.85 g per sample, so being set down firmly,
+    // bumped or dropped produced phantom taps - and because every deliberate tilt
+    // crosses the in-hand threshold with exactly such a transient, tilting to
+    // browse also tapped, which is what made the controls feel random.
+    static constexpr float TapDeltaG=1.20f, TapDecayMs=140, TapStillMs=120;
+    static constexpr float ShakeEnergy=115.0f;
     // Beyond this the enclosure is being inverted, not browsed: leave it to the
     // flip detector instead of emitting nonsense left/right events.
     static constexpr float NavMaxTiltDeg=100.0f;
@@ -91,6 +101,9 @@ private:
     // One spacing clock per event class. A single shared clock used to let a
     // companion reaction (pickup) suppress the navigation intent (tilt) that the
     // same physical action produced, so tilting hard looked like nothing happened.
+    // The tap clock is separate from the shake clock: a real shake is a series of
+    // tap-like transients and used to emit Shake plus spurious Tap/DoubleTap
+    // events for the same physical action - three different reactions at once.
     uint32_t firstSampleAt=0, lastNavAt=0, lastCompanionAt=0, lastTapAt=0, lastShakeAt=0;
     uint32_t stillSince=0, movementSince=0, lastMovementAt=0;
     float gravX=0, gravY=0, gravZ=1, tiltAngle=0;
@@ -102,6 +115,12 @@ private:
     float baseX=0, baseY=0, baseZ=1, axisXx=1, axisXy=0, axisXz=0, axisYx=0, axisYy=1, axisYz=0;
     float prevMagnitude=0, shakeEnergy=0;
     uint32_t tapAt=0;
+    // Tap candidate state: the peak magnitude of an in-flight transient and when
+    // it started. A candidate becomes a Tap only after the signal DECAYS back to
+    // near 1 g within TapDecayMs (a finger flick), never from a sustained force
+    // such as landing on a desk or being shoved (see TapDeltaG above).
+    uint32_t spikeSince=0;
+    float spikePeak=0;
     // Live tuning, set from the saved sensitivity. Defaults are the documented
     // normal profile; the constants above stay as the reference values.
     float enterDeg=TiltEnterDeg, exitDeg=TiltExitDeg;
@@ -217,6 +236,7 @@ public:
         gravX=0; gravY=0; gravZ=1; tiltAngle=0;
         baseX=0; baseY=0; baseZ=1; axisXx=1; axisXy=0; axisXz=0; axisYx=0; axisYy=1; axisYz=0;
         prevMagnitude=0; shakeEnergy=0; tapAt=0; tapCount=0; tiltState=0; pitchState=0;
+        spikeSince=0; spikePeak=0;
         enterDeg=TiltEnterDeg; exitDeg=TiltExitDeg; settleMs=SettleMs;
         tier=0; baselineCount=0; historyCount=0; historySlot=0;
         baselineX=0; baselineY=0; baselineZ=0;
@@ -327,12 +347,31 @@ public:
             }
         }
 
-        const float delta=absf_(mag-prevMagnitude);
-        if(delta>TapDeltaG){
-            ++attemptTap;
-            if(tapCount&&uint32_t(now-tapAt)<=DoubleTapMs){ tapCount=0; emit(MotionEvent::DoubleTap,now,TapGapMs); }
-            else { tapCount=1; tapAt=now; emit(MotionEvent::Tap,now,NavGapMs); }
-        } else if(tapCount&&uint32_t(now-tapAt)>DoubleTapMs) tapCount=0;
+        // Tap: a sharp transient that DECAYS quickly. The candidate is armed when
+        // |a| jumps past TapDeltaG and resolved later, never at the spike itself:
+        //  - back near 1 g within TapDecayMs  -> it was a flick: emit Tap/DoubleTap;
+        //  - still far from 1 g when the window expires -> sustained force (set
+        //    down hard, shoved, dropped): consume the candidate silently.
+        // While shakeEnergy says the enclosure is being agitated no tap can fire,
+        // so one shake is exactly one Shake event instead of shake+tap+double tap.
+        const float dev=mag-1.0f;
+        if(shakeEnergy>=ShakeEnergy*0.5f){
+            if(spikeSince){ spikeSince=0; spikePeak=0; }
+        } else {
+            if(!spikeSince&&(dev>TapDeltaG||dev<-TapDeltaG)){ spikeSince=now; spikePeak=absf_(dev); }
+            else if(spikeSince){
+                if(absf_(dev)<0.30f){
+                    if(uint32_t(now-spikeSince)<=TapDecayMs&&uint32_t(now-lastMovementAt)>=TapStillMs){
+                        ++attemptTap;
+                        if(tapCount&&uint32_t(now-tapAt)<=DoubleTapMs){ tapCount=0; emit(MotionEvent::DoubleTap,now,TapGapMs); }
+                        else { tapCount=1; tapAt=now; emit(MotionEvent::Tap,now,NavGapMs); }
+                    }
+                    spikeSince=0; spikePeak=0;
+                } else if(uint32_t(now-spikeSince)>TapDecayMs){ spikeSince=0; spikePeak=0; }
+                else if(absf_(dev)>spikePeak) spikePeak=absf_(dev);
+            }
+        }
+        if(tapCount&&uint32_t(now-tapAt)>DoubleTapMs) tapCount=0;
 
         shakeEnergy=0.82f*shakeEnergy+0.18f*(absf_(s.gx)+absf_(s.gy)+absf_(s.gz));
         if(shakeEnergy>ShakeEnergy){ ++attemptShake; if(emit(MotionEvent::Shake,now,ShakeGapMs)==EmitResult::Delivered) shakeEnergy=0; }
