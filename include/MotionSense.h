@@ -157,7 +157,9 @@ public:
         if(!readRaw(s)){
             core.noteBusFault();
             if(++readErrors>=MaxReadErrors){
-                ready=false; disabledAt=now; readErrors=0;
+                // recoverable must be set here or the re-probe path in tick() is
+                // dead code and a bus fault burst kills motion until reboot.
+                ready=false; recoverable=true; disabledAt=now; readErrors=0;
                 if(!faultLogged){
                     Serial.println("[motion] I2C reads failing; motion paused, will re-probe periodically");
                     faultLogged=true;

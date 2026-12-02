@@ -239,12 +239,19 @@ to be tuned from those logs and the enclosure, not by loosening the safety gates
 
 ## UI around the motion controls
 
-Safari gains a Motion & gestures panel: live state, roll and pitch bars against a
-centre notch, the sample/event/gated/coalesced/fault counters, an input toggle, a
-sensitivity select and a re-centre action, plus a gesture table that states plainly
-that tilt browses and previews while the button confirms. It polls `/api/motion`
-once a second only while the panel is open and the tab is visible. `GET /api/motion`
-returns a bounded snapshot; `POST /api/motion` validates enabled/sensitivity and
+Safari gains a Motion & gestures panel: live state, roll and pitch gauges against a
+centre notch with tall marks at the deliberate-tilt threshold and a shaded neutral
+re-arm band (both move with sensitivity), a marker that turns green inside a
+gesture zone, a hold bar that fills across the settled window with a live hint
+("Tilt right - hold still… 60%", then "registered - return to centre"), a chip that
+flashes the last delivered gesture, the sample/event/gated/coalesced/fault counters,
+an input toggle, a sensitivity select and a re-centre action, plus a gesture table
+that states plainly that tilt browses and previews while the button confirms. It
+polls `/api/motion` four times a second only while the panel is open and the tab is
+visible; the hold bar and hint extrapolate quiet time between polls via
+requestAnimationFrame so a 180-400 ms window is actually visible. `GET /api/motion`
+returns a bounded snapshot including the live tuning (enter/exit/settle), quiet
+duration and last event name; `POST /api/motion` validates enabled/sensitivity and
 persists them, and `POST /api/motion-recenter` re-acquires the neutral pose. Both
 mutations keep the existing Basic auth and `X-PocketPal` header. Disabling motion
 takes effect even when NVS cannot be written, matching the haptics behaviour.

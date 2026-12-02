@@ -68,15 +68,14 @@ public:
     static constexpr uint32_t NavGapMs=180, CompanionGapMs=300, TapGapMs=60, ShakeGapMs=700;
     static constexpr uint32_t SettleMs=250, PutDownMs=900, FlipMs=350, DoubleTapMs=320, IntentValidMs=400;
     // A tap is a sharp acceleration TRANSIENT (a finger flick on the plush), not a
-    // sustained force: the spike must decay back within TapDecayMs. The previous
-    // rule fired on any |Δ|a| > 0.85 g per sample, so being set down firmly,
-    // bumped or dropped produced phantom taps - and because every deliberate tilt
-    // crosses the in-hand threshold with exactly such a transient, tilting to
-    // browse also tapped, which is what made the controls feel random.
-    // TapStillMs counts from the END of the last movement (not its start): a real
-    // flick lasts only tens of ms, while demanding stillness for that long before
-    // the spike itself rejected slow lifts and genuine taps alike.
-    static constexpr float TapDeltaG=1.20f, TapDecayMs=140, TapStillMs=120;
+    // sustained force: the spike must decay back near 1 g within TapDecayMs, and
+    // the enclosure must then stay quiet for TapStillMs. The decay+quiet sequence
+    // is what rejects phantom taps from being set down firmly or bumped; raising
+    // the spike threshold instead would reject genuine gentle flicks on plush.
+    // The candidate must SURVIVE the decay sample: stillness can only begin once
+    // the force is gone, so consuming the candidate at first decay made the quiet
+    // requirement unsatisfiable and no tap could ever fire.
+    static constexpr float TapDeltaG=0.85f, TapDecayMs=140, TapStillMs=120;
     static constexpr float ShakeEnergy=115.0f;
     // Beyond this the enclosure is being inverted, not browsed: leave it to the
     // flip detector instead of emitting nonsense left/right events.
@@ -122,7 +121,7 @@ private:
     // it started. A candidate becomes a Tap only after the signal DECAYS back to
     // near 1 g within TapDecayMs (a finger flick), never from a sustained force
     // such as landing on a desk or being shoved (see TapDeltaG above).
-    uint32_t spikeSince=0;
+    uint32_t spikeSince=0, decayedAt=0;
     float spikePeak=0;
     // Live tuning, set from the saved sensitivity. Defaults are the documented
     // normal profile; the constants above stay as the reference values.
@@ -143,6 +142,10 @@ private:
     MotionEvent deferred=MotionEvent::None;
     uint32_t deferredAt=0, deferredGap=0;
     MotionReading latest{};
+    // Last delivered gesture, so OLED and Safari can acknowledge the exact moment
+    // a tilt registered instead of leaving the user guessing whether it worked.
+    MotionEvent deliveredEvent=MotionEvent::None;
+    uint32_t deliveredAt=0;
     uint32_t samples=0, emitted=0, gated=0, coalesced=0, busFaults=0, expired=0;
     uint32_t attemptPickup=0, attemptTilt=0, attemptPitch=0, attemptFlip=0, attemptTap=0, attemptShake=0;
 
@@ -179,7 +182,7 @@ private:
             return EmitResult::Busy;
         }
         queue[(uint8_t)((qHead+qCount)%QueueSize)]=e; ++qCount;
-        *clock=now; ++emitted;
+        *clock=now; ++emitted; deliveredEvent=e; deliveredAt=now;
         if(deferred==e) deferred=MotionEvent::None;
         return EmitResult::Delivered;
     }
@@ -239,7 +242,7 @@ public:
         gravX=0; gravY=0; gravZ=1; tiltAngle=0;
         baseX=0; baseY=0; baseZ=1; axisXx=1; axisXy=0; axisXz=0; axisYx=0; axisYy=1; axisYz=0;
         prevMagnitude=0; shakeEnergy=0; tapAt=0; tapCount=0; tiltState=0; pitchState=0;
-        spikeSince=0; spikePeak=0;
+        spikeSince=0; decayedAt=0; spikePeak=0;
         enterDeg=TiltEnterDeg; exitDeg=TiltExitDeg; settleMs=SettleMs;
         tier=0; baselineCount=0; historyCount=0; historySlot=0;
         baselineX=0; baselineY=0; baselineZ=0;
@@ -249,6 +252,7 @@ public:
         for(uint8_t i=0;i<QueueSize;i++) queue[i]=MotionEvent::None;
         qHead=0; qCount=0;
         samples=0; emitted=0; gated=0; coalesced=0; busFaults=0; expired=0;
+        deliveredEvent=MotionEvent::None; deliveredAt=0;
     }
 
     // Call once per SampleIntervalMs with bias-corrected units (g, deg/s).
@@ -299,18 +303,14 @@ public:
         const float cy=tX*axisYx+tY*axisYy+tZ*axisYz;
         if(sinAng>0.02f){
             latest.roll=angle*(cx/sinAng);
-            // SIGN CONVENTION (deliberately inverted against the raw tangent
-            // component): positive pitch = screen top tilting AWAY from the user
-            // ("leaning back"), negative pitch = top tilting TOWARD the user
-            // ("forward", like nodging yes). axisY points up the screen plane, so
-            // cy is positive when gravity falls toward the bottom edge - tipping
-            // forward. Reporting +cy made every diagnostic read backwards: the
-            // portal PITCH bar and the serial `pitch=` field showed a positive
-            // angle while the rabbit was tipped forward, and the firmware mapped
-            // "tilt back" to the gesture where the user leans in. One negation
-            // here fixes the value AND the gesture mapping, because both consume
-            // pitchAngle()/latest.pitch downstream.
-            latest.pitch=-angle*(cy/sinAng);
+            // SIGN CONVENTION: positive pitch = leaning back (TiltBack), negative
+            // = tipping forward (TiltForward). In the tangent frame built above,
+            // the lean-back pose puts gravity on the +axisY side (cy > 0), so the
+            // component is reported as-is. Negating it here swapped forward/back
+            // against the trace generator in tests/motion_test.cpp and the portal
+            // gesture list: tilting forward emitted TiltBack, which is a no-op at
+            // Home, so gestures looked dead on the real device.
+            latest.pitch=angle*(cy/sinAng);
         } else { latest.roll=0; latest.pitch=0; }
 
         const bool moving=mag-1.0f>0.22f||mag-1.0f<-0.22f||
@@ -361,31 +361,36 @@ public:
             }
         }
 
-        // Tap: a sharp transient that DECAYS quickly. The candidate is armed when
-        // |a| jumps past TapDeltaG and resolved later, never at the spike itself:
-        //  - back near 1 g within TapDecayMs  -> it was a flick: emit Tap/DoubleTap;
+        // Tap: a sharp transient that DECAYS quickly, then a short quiet window.
+        // The candidate is armed when |a| jumps past TapDeltaG and resolved later,
+        // never at the spike itself:
+        //  - back near 1 g within TapDecayMs -> it was a flick: KEEP the candidate
+        //    until the enclosure has been quiet for TapStillMs, then emit
+        //    Tap/DoubleTap exactly once. Stillness can only begin after the force
+        //    is gone, so the quiet window is measured from decay, not from spike.
         //  - still far from 1 g when the window expires -> sustained force (set
         //    down hard, shoved, dropped): consume the candidate silently.
         // While shakeEnergy says the enclosure is being agitated no tap can fire,
         // so one shake is exactly one Shake event instead of shake+tap+double tap.
         const float dev=mag-1.0f;
         if(shakeEnergy>=ShakeEnergy*0.5f){
-            if(spikeSince){ spikeSince=0; spikePeak=0; }
+            if(spikeSince){ spikeSince=0; decayedAt=0; spikePeak=0; }
         } else {
-            if(!spikeSince&&(dev>TapDeltaG||dev<-TapDeltaG)){ spikeSince=now; spikePeak=absf_(dev); }
+            if(!spikeSince&&(dev>TapDeltaG||dev<-TapDeltaG)){ spikeSince=now; decayedAt=0; spikePeak=absf_(dev); }
             else if(spikeSince){
                 if(absf_(dev)<0.30f){
+                    if(!decayedAt) decayedAt=now;
                     // stillSince is 0 while moving and stamps the moment motion
                     // ENDED, so this asks "has the enclosure been quiet for
                     // TapStillMs", not "was it quiet that long before the spike".
                     const bool quiet=stillSince&&uint32_t(now-stillSince)>=TapStillMs;
-                    if(uint32_t(now-spikeSince)<=TapDecayMs&&quiet){
+                    if(quiet){
                         ++attemptTap;
                         if(tapCount&&uint32_t(now-tapAt)<=DoubleTapMs){ tapCount=0; emit(MotionEvent::DoubleTap,now,TapGapMs); }
                         else { tapCount=1; tapAt=now; emit(MotionEvent::Tap,now,NavGapMs); }
-                    }
-                    spikeSince=0; spikePeak=0;
-                } else if(uint32_t(now-spikeSince)>TapDecayMs){ spikeSince=0; spikePeak=0; }
+                        spikeSince=0; decayedAt=0; spikePeak=0;
+                    } else if(uint32_t(now-decayedAt)>TapStillMs+40u){ spikeSince=0; decayedAt=0; spikePeak=0; }
+                } else if(uint32_t(now-spikeSince)>TapDecayMs){ spikeSince=0; decayedAt=0; spikePeak=0; }
                 else if(absf_(dev)>spikePeak) spikePeak=absf_(dev);
             }
         }
@@ -437,6 +442,8 @@ public:
     float pitchAngle()const{ return latest.pitch; }
     uint32_t sampleCount()const{ return samples; }
     uint32_t eventCount()const{ return emitted; }
+    MotionEvent lastEvent()const{ return deliveredEvent; }
+    uint32_t lastEventAt()const{ return deliveredAt; }
     uint32_t gateCount()const{ return gated; }
     uint32_t coalesceCount()const{ return coalesced; }
     uint32_t faultCount()const{ return busFaults; }

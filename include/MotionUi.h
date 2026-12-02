@@ -16,7 +16,7 @@ namespace pocketpal {
 
 struct MotionSettings {
     bool enabled=true;
-    uint8_t sensitivity=1;              // 0 gentle, 1 normal, 2 bold
+    uint8_t sensitivity=2;              // 0 gentle, 1 normal, 2 bold
     bool valid()const{ return sensitivity<=2; }
 };
 
