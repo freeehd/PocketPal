@@ -1294,8 +1294,8 @@ void setup(){
     // The MPU6050 shares the OLED's already-initialized I2C bus. It is optional:
     // a missing sensor must never prevent normal PocketPal startup.
     if(motion.begin(Wire))Serial.println("[motion] transport up on shared I2C bus; gestures arm after the neutral pose is acquired");
-    applyMotionSettings();
     else Serial.println("[motion] MPU6050 unavailable; button and FSR controls remain active");
+    applyMotionSettings();
     Serial.println("[boot] Opening preferences");prefsOK=prefs.begin("pocketpal",false);if(prefsOK){loadPet();loadHapticSettings();loadMotionSettings();apPassword=prefs.getString("admin","");ssid=prefs.getString("ssid","");wifiPass=prefs.getString("wifi-pass","");}
     else {saveFault=true;Serial.println("[boot] Preferences unavailable; setup will not persist");}
     display.setContrast(adventure.brightness);
