@@ -166,3 +166,73 @@ Run this checklist on the assembled enclosure before enabling more aggressive ge
 | Haptics | Compare each cue while device is assembled and powered normally | Distinct, perceptible cues without brownout, servo chatter or excessive movement |
 
 Record false positives and missed gestures across repeated trials. Tune thresholds only from observed enclosure behaviour; do not weaken focus/action safety gates to make gestures feel more responsive.
+
+## Motion corrections and bench diagnostics
+
+Reported as "gestures not working" with the sensor present. Boot log showed
+`MPU6050 ready on shared I2C bus` and no further motion output at all, so the
+transport was healthy while the classifier stayed invisible. Six defects, all in
+the classifier path rather than the wiring:
+
+- **Arming could never complete.** The neutral pose demanded 24 *consecutive*
+  samples under 0.12 g and 8 deg/s. MPU-6050 zero-rate offset alone exceeds
+  8 deg/s, and one desk vibration restarted the count, so `baselineSet` stayed
+  false and every gesture sat behind it. Acquisition is now tiered (strict, then
+  widened at 2.5 s and 6 s) and tolerant of isolated non-stationary samples. Bias
+  capture runs at boot when the device is still; it is runtime-only, nothing
+  persists and the V8 codec is untouched.
+- **Identity gate replaced by evidence.** `WHO_AM_I == 0x68` used to be required,
+  which fails on clone boards and on a single boot-time bus glitch. The transport
+  now accepts a device that answers with plausible live data (an accelerometer at
+  rest must read about 1 g) and logs the reported id instead of switching the
+  feature off for the session.
+- **Bus faults are pause, not death.** Five consecutive read failures used to
+  clear `ready` permanently and silently. They now log once and re-probe on an
+  interval, so a transient I2C problem cannot disable motion until reboot.
+- **Pickup timing.** Pickup additionally required the last movement to be under
+  1200 ms old while also being settled, so lifting the enclosure and holding it -
+  the normal action - stopped working after 1.2 s. Pickup is now "deliberate tilt
+  that holds while settled".
+- **Lost intents.** Navigation and companion events shared one pending slot and
+  one spacing clock, and pose latches were set before delivery was known. Tilting
+  past the in-hand threshold therefore cancelled the browse event, and any event
+  that arrived busy was dropped forever. Events now queue (depth 4) with a spacing
+  clock per class and a short deferred retry, so a recognised gesture either
+  reaches the app or is counted as gated, never silently discarded.
+- **Singular tilt angles.** Roll and pitch came from `atan2(gravY,gravZ)` and
+  `atan2(-gravX,.)`, which jump about 180 degrees as the enclosure passes through
+  vertical, and the filter began from an assumed `(0,0,1)` vector so the captured
+  neutral pose was skewed by whatever the filter had not yet converged to. Tilt is
+  now measured against the acquired gravity vector in its own tangent frame:
+  continuous through vertical, correct when the device boots on a slope, and
+  navigation classification stops past 100 degrees from neutral where the flip
+  detector owns the gesture. Filter alpha 0.92 to 0.82 removed the roughly one
+  second lag a deliberate tilt used to need; the neutral vector is seeded from the
+  first real sample.
+
+Silent discards were the reason none of this was visible. `MotionCore` is now
+separate from the I2C transport so the rules are testable on the host, and the
+firmware prints one `[motion]` line every 2 s with sample rate, arming state and
+tier, live roll and pitch, still/moving durations, latch states, both gate flags
+and emitted/gated/coalesced/fault counters. Each delivered gesture prints
+`[motion] event=... page=...`. Gating decisions moved from `loop()` into the
+classifier so setup mode and focus suppression are counted; behaviour is unchanged
+(setup blocks everything, active or paused focus blocks navigation and keeps
+pickup and put-down, the button remains the only confirmation path).
+
+Also from the same log: `esp32-hal-i2c` brought the shared master up at 100 kHz
+despite `setBusClock(400000)`, so a full frame cost 30.7 ms. `Wire.setClock` now
+re-asserts the documented rate after display init, guarded by
+`POCKETPAL_I2C_SET_CLOCK` for A/B on the bench. The `[animation]` field formerly
+printed as `bus=` reported the build flag, not a measurement; it is `buscfg=` now.
+
+Native coverage is `tests/motion_test.cpp`: flat and biased boot arming, relative
+baseline on a sloped start, single-shot tilt with neutral re-arm, lift-and-hold,
+put-down, focus and setup gating with counters, the navigation-only safety sweep
+that asserts no committed action can ever be produced, tap/double tap, shake
+throttling, carried-without-settling producing no navigation, and flip/unflip.
+
+Still to settle on hardware, in order: read the `[motion]` line while holding the
+device flat (is `base=1` reached, at which tier, and what is the sample rate),
+then tilt, then pickup and put-down, then tap and shake thresholds. Thresholds are
+to be tuned from those logs and the enclosure, not by loosening the safety gates.
