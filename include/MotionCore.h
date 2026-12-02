@@ -102,6 +102,10 @@ private:
     float baseX=0, baseY=0, baseZ=1, axisXx=1, axisXy=0, axisXz=0, axisYx=0, axisYy=1, axisYz=0;
     float prevMagnitude=0, shakeEnergy=0;
     uint32_t tapAt=0;
+    // Live tuning, set from the saved sensitivity. Defaults are the documented
+    // normal profile; the constants above stay as the reference values.
+    float enterDeg=TiltEnterDeg, exitDeg=TiltExitDeg;
+    uint32_t settleMs=SettleMs;
     uint8_t tapCount=0;
     // Must stay SIGNED: the tilt/pitch hysteresis states are -1/0/+1. As uint8_t a
     // "-1" state became 255, the edge test `next!=tiltState` never matched, and a
@@ -213,6 +217,7 @@ public:
         gravX=0; gravY=0; gravZ=1; tiltAngle=0;
         baseX=0; baseY=0; baseZ=1; axisXx=1; axisXy=0; axisXz=0; axisYx=0; axisYy=1; axisYz=0;
         prevMagnitude=0; shakeEnergy=0; tapAt=0; tapCount=0; tiltState=0; pitchState=0;
+        enterDeg=TiltEnterDeg; exitDeg=TiltExitDeg; settleMs=SettleMs;
         tier=0; baselineCount=0; historyCount=0; historySlot=0;
         baselineX=0; baselineY=0; baselineZ=0;
         for(uint8_t i=0;i<kHistory;i++) stationarity[i]=false;
@@ -284,7 +289,7 @@ public:
         // 1200 ms old, so lifting the rabbit and holding it still - the normal
         // human action - could never fire after 1.2 s.
         const bool held=absf_(latest.pitch)>HeldDeg||absf_(latest.roll)>HeldDeg;
-        const bool settled=stillSince&&uint32_t(now-stillSince)>=SettleMs;
+        const bool settled=stillSince&&uint32_t(now-stillSince)>=settleMs;
         if(!lifted){
             if(held&&settled){ ++attemptPickup; if(emit(MotionEvent::Pickup,now,CompanionGapMs)!=EmitResult::Busy) lifted=true; }
         } else if(!held&&stillSince&&uint32_t(now-stillSince)>PutDownMs){
@@ -304,17 +309,17 @@ public:
         // Navigation needs a settled pose, and a pose near neutral. Being
         // carried or inverted must not browse menus.
         if(settled&&tiltAngle<NavMaxTiltDeg){
-            const int8_t next=latest.roll>TiltEnterDeg?int8_t(1):
-                (latest.roll<-TiltEnterDeg?int8_t(-1):
-                 (absf_(latest.roll)<TiltExitDeg?int8_t(0):tiltState));
+            const int8_t next=latest.roll>enterDeg?int8_t(1):
+                (latest.roll<-enterDeg?int8_t(-1):
+                 (absf_(latest.roll)<exitDeg?int8_t(0):tiltState));
             if(next!=tiltState){
                 ++attemptTilt; tiltState=next;
                 if(next==1) emit(MotionEvent::TiltRight,now,NavGapMs);
                 else if(next==-1) emit(MotionEvent::TiltLeft,now,NavGapMs);
             }
-            const int8_t nextPitch=latest.pitch>TiltEnterDeg?int8_t(1):
-                (latest.pitch<-TiltEnterDeg?int8_t(-1):
-                 (absf_(latest.pitch)<TiltExitDeg?int8_t(0):pitchState));
+            const int8_t nextPitch=latest.pitch>enterDeg?int8_t(1):
+                (latest.pitch<-enterDeg?int8_t(-1):
+                 (absf_(latest.pitch)<exitDeg?int8_t(0):pitchState));
             if(nextPitch!=pitchState){
                 ++attemptPitch; pitchState=nextPitch;
                 if(nextPitch==1) emit(MotionEvent::TiltBack,now,NavGapMs);
@@ -343,6 +348,17 @@ public:
     bool hasEvent()const{ return qCount!=0; }
     uint8_t queued()const{ return qCount; }
 
+    // Clamped so a bad preference can never make navigation trigger on noise or
+    // make the neutral band wider than the entry threshold.
+    void setTuning(float enter,float exit,uint32_t settle){
+        if(!(enter>2.0f&&enter<45.0f)) enter=TiltEnterDeg;
+        if(!(exit>1.0f&&exit<enter)) exit=enter*0.5f;
+        if(settle<80||settle>1200) settle=SettleMs;
+        enterDeg=enter; exitDeg=exit; settleMs=settle;
+    }
+    float enterThreshold()const{ return enterDeg; }
+    float exitThreshold()const{ return exitDeg; }
+    uint32_t settleWindow()const{ return settleMs; }
     void setNavigationAllowed(bool v){ allowNav=v; }
     void setCompanionAllowed(bool v){ allowCompanion=v; }
     void noteBusFault(){ ++busFaults; }
@@ -354,6 +370,7 @@ public:
     bool companionAllowed()const{ return allowCompanion; }
     uint8_t armTier()const{ return tier; }
     uint8_t baselineProgress()const{ return baselineCount; }
+    uint8_t baselineNeed()const{ return tierAt(tier).need; }
     bool isLifted()const{ return lifted; }
     bool isFlipped()const{ return flipped; }
     int8_t tiltAxisState()const{ return tiltState; }

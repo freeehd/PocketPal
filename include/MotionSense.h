@@ -33,7 +33,7 @@ private:
     TwoWire* bus=nullptr;
     uint8_t address=Address, whoAmI=0, readErrors=0;
     float axBias=0, ayBias=0, azBias=0, gxBias=0, gyBias=0, gzBias=0;
-    bool ready=false, calibrated=false, faultLogged=false, recoverable=false;
+    bool ready=false, calibrated=false, faultLogged=false, recoverable=false, inputEnabled=true;
     uint32_t lastSample=0, disabledAt=0, lastReport=0, lastSampleCount=0;
     MotionCore core;
 
@@ -146,6 +146,7 @@ public:
     }
 
     void tick(uint32_t now) {
+        if(!inputEnabled) return;          // switched off: no sampling, no bus traffic
         if(!ready){
             if(recoverable&&disabledAt&&uint32_t(now-disabledAt)>=RecoverMs) recover(now);
             return;
@@ -189,6 +190,19 @@ public:
     // gesture that was recognised but deliberately ignored.
     void setNavigationAllowed(bool v){ core.setNavigationAllowed(v); }
     void setCompanionAllowed(bool v){ core.setCompanionAllowed(v); }
+    void setTuning(float enter,float exit,uint32_t settle){ core.setTuning(enter,exit,settle); }
+    bool inputOn()const{ return inputEnabled; }
+    void setInputEnabled(bool v){
+        if(inputEnabled==v) return;
+        inputEnabled=v;
+        if(!v) while(core.takeEvent()!=MotionEvent::None){}   // drop anything in flight
+    }
+    // Re-acquire the neutral pose from the current resting position. Useful when
+    // the enclosure is moved to a new surface; nothing is persisted.
+    void recenter(uint32_t now){
+        core.begin(now);
+        Serial.println("[motion] neutral pose re-acquiring from the current resting position");
+    }
 
     // One line every ReportMs while the transport is alive: this is the evidence
     // source the physical verification matrix in docs/MOTION_SENSE_PLAN.md needs.
@@ -201,9 +215,9 @@ public:
         lastSampleCount=core.sampleCount();
         const MotionReading& r=core.reading();
         const float mag=sqrtf(r.ax*r.ax+r.ay*r.ay+r.az*r.az);
-        Serial.printf("[motion] samples=%lu/s~%lu base=%d tier=%u prog=%u roll=%d.%d pitch=%d.%d |a|=%d.%d "
+        Serial.printf("[motion] on=%d samples=%lu/s~%lu base=%d tier=%u prog=%u roll=%d.%d pitch=%d.%d |a|=%d.%d "
                       "gmax=%d still=%lu lifted=%d flip=%d gates nav=%d cmp=%d ev=%lu gated=%lu drop=%lu err=%lu\n",
-                      (unsigned long)core.sampleCount(),(unsigned long)(got*1000/(window?window:1)),
+                      int(inputEnabled),(unsigned long)core.sampleCount(),(unsigned long)(got*1000/(window?window:1)),
                       int(core.baselineArmed()),unsigned(core.armTier()),unsigned(core.baselineProgress()),
                       int(core.rollAngle()*10),int(abs(int(core.rollAngle()*10)))%10,
                       int(core.pitchAngle()*10),int(abs(int(core.pitchAngle()*10)))%10,
