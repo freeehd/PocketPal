@@ -14,6 +14,15 @@ static const uint32_t DT=MotionCore::SampleIntervalMs;
 // per-axis rate; mag scales the gravity vector (1.0 = still, >1.2 = being moved).
 // A real lift also produces gyro spikes; the transient is modelled with `mag`
 // because that is what the classifier's movement test reacts to here.
+//
+// Device-frame axes: x right, y up the screen face (toward the top edge), z out
+// of the screen. Screen flat and upright, gravity reads (0,0,+1).
+// The pitch argument follows the classifier's sign convention: POSITIVE means
+// the top edge tilts AWAY from the user (leaning back), NEGATIVE tips it TOWARD
+// the user (forward, like nodding yes). In that gesture the gravity vector falls
+// toward the bottom edge, i.e. ay grows POSITIVE - hence the +sin(p) below. An
+// earlier revision used -sin(p), which encoded the opposite convention and made
+// every forward/backward assertion read backwards against the firmware.
 static MotionReading pose(float rollDeg,float pitchDeg,float gyro=0.0f,float mag=1.0f){
     MotionReading s;
     // Gravity in the device frame: rotate (0,0,1) about the screen y axis by
@@ -21,7 +30,7 @@ static MotionReading pose(float rollDeg,float pitchDeg,float gyro=0.0f,float mag
     // construction, so `mag` scales it without changing the pose.
     const float r=rollDeg*0.0174532925f,p=pitchDeg*0.0174532925f;
     s.ax=mag*std::sin(r);
-    s.ay=mag*(-std::cos(r)*std::sin(p));
+    s.ay=mag*(std::cos(r)*std::sin(p));
     s.az=mag*(std::cos(r)*std::cos(p));
     s.gx=gyro; s.gy=gyro; s.gz=gyro; s.valid=true;
     return s;
@@ -127,11 +136,38 @@ int main(){
           if(e!=MotionEvent::None){ ++seen; assert(isNavigationOrPreview(e)); } }
       assert(seen>0); }
 
-    // 10. tap then a second tap inside the window reads as a double tap.
+    // 10. tap is a sharp transient that DECAYS back to ~1 g and is followed by a
+    //     short quiet window: a flick on the plush, not a sustained shove. The
+    //     spike sample itself must NOT report an event yet (the candidate is still
+    //     in flight), and neither may the samples inside the post-flick quiet
+    //     window; the Tap arrives exactly once, when both have elapsed. A second
+    //     flick inside the double-tap window resolves as DoubleTap - never as two
+    //     Taps plus a menu jump.
     { Sim s; s.hold(0,0,40);
-      assert(s.t(0,0,0.0f,1.9f)==MotionEvent::Tap);
-      s.hold(0,0,1,0.0f,1.6f); s.hold(0,0,1,0.0f,1.35f); s.hold(0,0,1,0.0f,1.1f); s.hold(0,0,1,0.0f,1.0f);
-      assert(s.t(0,0,0.0f,1.9f)==MotionEvent::DoubleTap); }
+      assert(s.t(0,0,0.0f,2.0f)==MotionEvent::None);            // spike: candidate only
+      assert(s.t(0,0)==MotionEvent::None);                      // decayed, still within TapDecayMs
+      unsigned taps=0; for(unsigned i=0;i<8;i++) if(s.t(0,0)==MotionEvent::Tap) ++taps;
+      assert(taps==1);                                          // one Tap, at the quiet edge
+      assert(s.t(0,0,0.0f,2.0f)==MotionEvent::None);            // second flick starts
+      assert(s.t(0,0)==MotionEvent::None);
+      unsigned doubles=0,twice=0;
+      for(unsigned i=0;i<8;i++){ MotionEvent e=s.t(0,0); if(e==MotionEvent::DoubleTap)++doubles; if(e==MotionEvent::Tap)++twice; }
+      assert(doubles==1&&twice==0); }                           // resolves as DoubleTap, not two Taps
+
+    // 10b. regression: being set down firmly or shoved is a SUSTAINED force and
+    //      must never produce phantom taps alongside its real gesture.
+    { Sim s; s.hold(0,0,40); unsigned taps=0;
+      for(unsigned i=0;i<30;i++) if(s.t(0,0,0.0f,1.9f)==MotionEvent::Tap||s.t(0,0,0.0f,1.9f)==MotionEvent::DoubleTap) ++taps;
+      assert(taps==0); }                                        // constant 1.9 g: no decay, no tap
+
+    // 10c. regression: one deliberate tilt is ONE navigation step. Tilting into
+    //      the in-hand range crosses the threshold with a tap-like transient; the
+    //      shake-energy guard and the decay rule must keep that from adding a
+    //      phantom Tap (or DoubleTap) beside the browse event it already caused.
+    { Sim s; s.hold(0,0,40); unsigned nav=0,taps=0;
+      for(unsigned i=0;i<3;i++) if(s.t(0,30,40.0f,1.5f)!=MotionEvent::None) ++nav;   // the lift into the tilt
+      for(unsigned i=0;i<40;i++){ MotionEvent e=s.t(0,30); if(e==MotionEvent::TiltBack)++nav; if(e==MotionEvent::Tap||e==MotionEvent::DoubleTap)++taps; }
+      assert(nav>=1&&taps==0); }
 
     // 11. shake is throttled to one semantic event per 700 ms even under
     //     continuous agitation, so a wobble cannot flood the queue.
@@ -159,4 +195,27 @@ int main(){
       assert(s.c.isFlipped());
       s.hold(0,175,3,0.0f,1.4f);
       assert(s.count(0,0,60,MotionEvent::Unflip)==1); }
+
+    // 15. pitch SIGN CONVENTION, locked by direct sensor geometry rather than by
+    //     the pose() helper alone: tipping the top edge TOWARD the user (forward)
+    //     puts gravity toward the bottom edge (ay > 0) and must report NEGATIVE
+    //     pitch and fire TiltForward; leaning it AWAY does the opposite. Before the
+    //     negation in MotionCore these two were swapped everywhere pitch is shown
+    //     or consumed (serial line, portal bar, OLED, forward/back gestures).
+    { MotionCore c; uint32_t now=0;
+      auto feed=[&](float ax,float ay,float az){ MotionReading r;
+          r.ax=ax;r.ay=ay;r.az=az;now+=MotionCore::SampleIntervalMs;c.feed(r,now); };
+      for(int i=0;i<40;i++) feed(0,0,1);                       // neutral: screen up
+      assert(c.baselineArmed());
+      for(int i=0;i<15;i++) feed(0,std::sin(0.4363f),std::cos(0.4363f));   // ~25 deg forward
+      assert(c.pitchAngle()<-10.0f);                           // forward reads negative
+      bool fwd=false,back=false; MotionEvent e;
+      while((e=c.takeEvent())!=MotionEvent::None){ if(e==MotionEvent::TiltForward)fwd=true; if(e==MotionEvent::TiltBack)back=true; }
+      assert(fwd&&!back);
+      for(int i=0;i<60;i++) feed(0,0,1);                       // return to neutral
+      for(int i=0;i<15;i++) feed(0,-std::sin(0.4363f),std::cos(0.4363f));  // ~25 deg back
+      assert(c.pitchAngle()>10.0f);                            // leaning back reads positive
+      fwd=back=false;
+      while((e=c.takeEvent())!=MotionEvent::None){ if(e==MotionEvent::TiltForward)fwd=true; if(e==MotionEvent::TiltBack)back=true; }
+      assert(back&&!fwd); }
 }

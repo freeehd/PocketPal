@@ -73,6 +73,9 @@ public:
     // bumped or dropped produced phantom taps - and because every deliberate tilt
     // crosses the in-hand threshold with exactly such a transient, tilting to
     // browse also tapped, which is what made the controls feel random.
+    // TapStillMs counts from the END of the last movement (not its start): a real
+    // flick lasts only tens of ms, while demanding stillness for that long before
+    // the spike itself rejected slow lifts and genuine taps alike.
     static constexpr float TapDeltaG=1.20f, TapDecayMs=140, TapStillMs=120;
     static constexpr float ShakeEnergy=115.0f;
     // Beyond this the enclosure is being inverted, not browsed: leave it to the
@@ -296,7 +299,18 @@ public:
         const float cy=tX*axisYx+tY*axisYy+tZ*axisYz;
         if(sinAng>0.02f){
             latest.roll=angle*(cx/sinAng);
-            latest.pitch=angle*(cy/sinAng);
+            // SIGN CONVENTION (deliberately inverted against the raw tangent
+            // component): positive pitch = screen top tilting AWAY from the user
+            // ("leaning back"), negative pitch = top tilting TOWARD the user
+            // ("forward", like nodging yes). axisY points up the screen plane, so
+            // cy is positive when gravity falls toward the bottom edge - tipping
+            // forward. Reporting +cy made every diagnostic read backwards: the
+            // portal PITCH bar and the serial `pitch=` field showed a positive
+            // angle while the rabbit was tipped forward, and the firmware mapped
+            // "tilt back" to the gesture where the user leans in. One negation
+            // here fixes the value AND the gesture mapping, because both consume
+            // pitchAngle()/latest.pitch downstream.
+            latest.pitch=-angle*(cy/sinAng);
         } else { latest.roll=0; latest.pitch=0; }
 
         const bool moving=mag-1.0f>0.22f||mag-1.0f<-0.22f||
@@ -361,7 +375,11 @@ public:
             if(!spikeSince&&(dev>TapDeltaG||dev<-TapDeltaG)){ spikeSince=now; spikePeak=absf_(dev); }
             else if(spikeSince){
                 if(absf_(dev)<0.30f){
-                    if(uint32_t(now-spikeSince)<=TapDecayMs&&uint32_t(now-lastMovementAt)>=TapStillMs){
+                    // stillSince is 0 while moving and stamps the moment motion
+                    // ENDED, so this asks "has the enclosure been quiet for
+                    // TapStillMs", not "was it quiet that long before the spike".
+                    const bool quiet=stillSince&&uint32_t(now-stillSince)>=TapStillMs;
+                    if(uint32_t(now-spikeSince)<=TapDecayMs&&quiet){
                         ++attemptTap;
                         if(tapCount&&uint32_t(now-tapAt)<=DoubleTapMs){ tapCount=0; emit(MotionEvent::DoubleTap,now,TapGapMs); }
                         else { tapCount=1; tapAt=now; emit(MotionEvent::Tap,now,NavGapMs); }
