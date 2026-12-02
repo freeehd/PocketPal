@@ -197,23 +197,29 @@ int main(){
       assert(s.count(0,0,60,MotionEvent::Unflip)==1); }
 
     // 15. pitch SIGN CONVENTION, locked by direct sensor geometry rather than by
-    //     the pose() helper alone: tipping the top edge TOWARD the user (forward)
-    //     puts gravity toward the bottom edge (ay > 0) and must report NEGATIVE
-    //     pitch and fire TiltForward; leaning it AWAY does the opposite. Before the
-    //     negation in MotionCore these two were swapped everywhere pitch is shown
-    //     or consumed (serial line, portal bar, OLED, forward/back gestures).
+    //     the pose() helper alone. The accelerometer reads the UP vector: flat and
+    //     screen-up reads (0,0,+1). RAISING the top edge (leaning back) tilts that
+    //     reading toward +y, so ay > 0 must report POSITIVE pitch and fire TiltBack;
+    //     dipping the top edge TOWARD the user (forward, nodding yes) gives ay < 0,
+    //     NEGATIVE pitch and TiltForward. Same parity as roll: raising the right
+    //     edge reads ax > 0 = positive roll = TiltRight. An earlier revision of this
+    //     test fed +sin for "forward" - inverted gravity - and was used to justify
+    //     negating the classifier, which made real forward tilts emit TiltBack
+    //     (a no-op at Home). pose(), the OLED P+/B readout and the Safari gauge all
+    //     agree with the geometry below; do not flip the classifier to satisfy a
+    //     trace generator.
     { MotionCore c; uint32_t now=0;
       auto feed=[&](float ax,float ay,float az){ MotionReading r;
           r.ax=ax;r.ay=ay;r.az=az;now+=MotionCore::SampleIntervalMs;c.feed(r,now); };
       for(int i=0;i<40;i++) feed(0,0,1);                       // neutral: screen up
       assert(c.baselineArmed());
-      for(int i=0;i<15;i++) feed(0,std::sin(0.4363f),std::cos(0.4363f));   // ~25 deg forward
+      for(int i=0;i<15;i++) feed(0,-std::sin(0.4363f),std::cos(0.4363f));  // ~25 deg forward: top edge dips toward user
       assert(c.pitchAngle()<-10.0f);                           // forward reads negative
       bool fwd=false,back=false; MotionEvent e;
       while((e=c.takeEvent())!=MotionEvent::None){ if(e==MotionEvent::TiltForward)fwd=true; if(e==MotionEvent::TiltBack)back=true; }
       assert(fwd&&!back);
       for(int i=0;i<60;i++) feed(0,0,1);                       // return to neutral
-      for(int i=0;i<15;i++) feed(0,-std::sin(0.4363f),std::cos(0.4363f));  // ~25 deg back
+      for(int i=0;i<15;i++) feed(0,std::sin(0.4363f),std::cos(0.4363f));   // ~25 deg back: top edge raised
       assert(c.pitchAngle()>10.0f);                            // leaning back reads positive
       fwd=back=false;
       while((e=c.takeEvent())!=MotionEvent::None){ if(e==MotionEvent::TiltForward)fwd=true; if(e==MotionEvent::TiltBack)back=true; }

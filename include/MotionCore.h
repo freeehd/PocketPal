@@ -303,13 +303,16 @@ public:
         const float cy=tX*axisYx+tY*axisYy+tZ*axisYz;
         if(sinAng>0.02f){
             latest.roll=angle*(cx/sinAng);
-            // SIGN CONVENTION: positive pitch = leaning back (TiltBack), negative
-            // = tipping forward (TiltForward). In the tangent frame built above,
-            // the lean-back pose puts gravity on the +axisY side (cy > 0), so the
-            // component is reported as-is. Negating it here swapped forward/back
-            // against the trace generator in tests/motion_test.cpp and the portal
-            // gesture list: tilting forward emitted TiltBack, which is a no-op at
-            // Home, so gestures looked dead on the real device.
+            // SIGN CONVENTION (locked by sensor geometry in tests/motion_test.cpp
+            // test 15, and shared by pose(), the OLED P+/B readout and the Safari
+            // gauge): the accelerometer reads the UP vector, so RAISING the top
+            // edge (leaning back) puts the reading on the +axisY side (cy > 0) and
+            // reports POSITIVE pitch = TiltBack; dipping the top edge toward the
+            // user (forward) gives cy < 0 = NEGATIVE pitch = TiltForward. This is
+            // the same parity as roll above (raised right edge = ax > 0 =
+            // TiltRight). Do NOT negate here: negation made real forward tilts
+            // emit TiltBack, a no-op at Home, so gestures looked dead on the
+            // bench. If a trace disagrees, fix the trace's gravity signs first.
             latest.pitch=angle*(cy/sinAng);
         } else { latest.roll=0; latest.pitch=0; }
 
