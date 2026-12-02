@@ -83,6 +83,22 @@ public:
     int moveTo()const{return moving?to:anchor;}
     bool facingLeft()const{return moving&&to>from;}
     void greet(uint32_t now){if(focusWanted)return;startActivity(Activity::Cuddle,now,4500,position(now));}
+    // A completed focus session gets a distinct playful celebration rather
+    // than the generic greeting used for routine affection/rewards.
+    void focusComplete(uint32_t now){
+        focusWanted=false;focusReading=false;pendingCare=false;
+        startActivity(Activity::Play,now,6500,position(now));
+    }
+    // Completion reactions are intentionally brief and distinct by work type.
+    void workComplete(bool habit,uint32_t now){
+        if(focusWanted)return;
+        startActivity(habit?Activity::Cuddle:Activity::Play,now,habit?3000:4200,position(now));
+    }
+    // A due reminder is a brief attention cue, never a persistent needy state.
+    void reminderDue(uint32_t now){
+        if(focusWanted)return;
+        startActivity(Activity::Curious,now,1700,position(now));setClip(Clip::Listen,now);
+    }
     void react(Action a,uint32_t now){
         if(focusWanted)return;
         // Care stats are applied by the caller immediately; finish airborne motion before changing pose.
@@ -99,6 +115,13 @@ public:
     void setFocus(bool active,uint32_t now){
         focusWanted=active;
         if(!active&&focusReading){focusReading=false;startActivity(Activity::Idle,now,1200,position(now));}
+    }
+    // Pausing is intentionally different from ending a session: the rabbit
+    // looks up from its book, then settles back into its ordinary behaviour.
+    void setFocusPaused(bool paused,uint32_t now){
+        if(!paused)return;
+        focusWanted=false;
+        if(focusReading){focusReading=false;startActivity(Activity::Curious,now,1900,position(now));setClip(Clip::Listen,now);}
     }
     void tick(const Pet& pet,uint32_t now,bool night){
         if(!initialized)begin(now,1);
