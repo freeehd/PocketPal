@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include "MotionCore.h"
+#include "MotionMount.h"
 
 namespace pocketpal {
 
@@ -54,12 +55,20 @@ private:
     bool readRaw(MotionReading& out) {
         uint8_t b[14];
         if(!readBytes(0x3B,b,sizeof(b))) return false;
-        out.ax=float(signed16(b))/16384.0f-axBias;
-        out.ay=float(signed16(b+2))/16384.0f-ayBias;
-        out.az=float(signed16(b+4))/16384.0f-azBias;
-        out.gx=float(signed16(b+8))/131.0f-gxBias;
-        out.gy=float(signed16(b+10))/131.0f-gyBias;
-        out.gz=float(signed16(b+12))/131.0f-gzBias;
+        // Convert accel and gyro to the enclosure frame BEFORE calibration.
+        // Biases are consequently stored in PocketPal logical axes as well.
+        const MotionVector3 accel=mpu6050ToPocketPal({
+            float(signed16(b))/16384.0f,
+            float(signed16(b+2))/16384.0f,
+            float(signed16(b+4))/16384.0f
+        });
+        const MotionVector3 gyro=mpu6050ToPocketPal({
+            float(signed16(b+8))/131.0f,
+            float(signed16(b+10))/131.0f,
+            float(signed16(b+12))/131.0f
+        });
+        out.ax=accel.x-axBias; out.ay=accel.y-ayBias; out.az=accel.z-azBias;
+        out.gx=gyro.x-gxBias; out.gy=gyro.y-gyBias; out.gz=gyro.z-gzBias;
         out.valid=true;
         return true;
     }

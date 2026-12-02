@@ -261,22 +261,3 @@ chevron, the Settings detail line and the new Motion page described in OLED_UI.m
 The OLED stays glanceable: no full management interface is duplicated there, and
 no raw sensor value reaches the renderer - it reads the same bounded snapshot the
 API serves.
-
-## Usability pass: single-intent motion and visual coaching
-
-Motion navigation is a single-intent control. When a diagonal pose crosses the
-entry threshold, the dominant axis is selected (roll for left/right browsing or
-pitch for open/back). The second axis is ignored until both axes return inside the
-neutral band and remain there for 100 ms. This prevents one physical movement from
-producing two navigation actions. Balanced is the default response profile:
-12° entry, 5° re-arm and 120 ms settle; Gentle and Quick move monotonically in
-opposite directions.
-
-The OLED uses one centre-based roll lane rather than separate diagnostic angle
-gauges. Its live marker, threshold ticks, neutral dots and short progress rail make
-the current state visible; navigation footers reuse a miniature version. The
-Motion page uses concise status language and three compact controls (input,
-response, re-centre). Safari mirrors the same behaviour in a two-axis direction
-pad; counters and raw angles are tucked into expandable sensor diagnostics. Legacy
-version-1 Bold preferences are migrated to Balanced on read so the new defaults
-apply consistently without discarding the saved enabled state.

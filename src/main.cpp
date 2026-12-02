@@ -389,12 +389,8 @@ void drawHomeHeader(uint32_t utc){
         left-=display.getStrWidth(wx);display.drawStr(left,7,wx);left-=11;weatherIcon(left,0,kind,weather.day);
     }else{left-=15;display.drawStr(left,7,"--");}}
     if(WiFi.status()==WL_CONNECTED&&left>6){left-=6;display.drawPixel(left+2,3);display.drawHLine(left,5,5);}
-    // A tiny live tilt marker replaces the ambiguous availability chevron.
-    if(motionUiState()==MotionInputState::Ready&&left>13){
-        left-=13;const MotionCore& mc=motion.state();const int mid=left+6;
-        display.drawHLine(left+1,4,11);display.drawVLine(mid,2,5);
-        int mark=motionSliderX(mc.rollAngle(),mid,5,30.0f);display.drawBox(mark-1,3,3,3);
-    }
+    // Tiny chevron only when tilt browsing is actually available right now.
+    if(motionUiState()==MotionInputState::Ready&&left>5){left-=5;display.drawPixel(left+1,2);display.drawPixel(left+2,3);display.drawPixel(left+1,4);}
     char name[17];snprintf(name,sizeof(name),"%s",pet.name);while(name[0]&&display.getStrWidth(name)>left-2)name[strlen(name)-1]=0;display.drawStr(0,7,name);
 }
 
@@ -539,7 +535,7 @@ void drawProductivityFooter(uint32_t now,bool away){
     }
     // The idle line teaches the one affordance a new user needs: double tap opens
     // the menu. Static, not a rotating tutorial.
-    if(!found)snprintf(line,sizeof(line),due?"All done today!":motionUiState()==MotionInputState::Ready?"Tilt / 2x opens menu":"2x opens the menu");
+    if(!found)snprintf(line,sizeof(line),due?"All done today!":"2x opens the menu");
     fitText(42,62,84,line);
     char count[8];snprintf(count,sizeof(count),"%u/%u",done,due);rightText(126,52,count);
 }
@@ -797,7 +793,7 @@ MenuCard card(Page page,unsigned i){
     case Page::Shop:c.icon=7;snprintf(c.title,sizeof(c.title),"%s",SHOP_NAMES[i]);if(work.owned&(1<<i))snprintf(c.detail,sizeof(c.detail),"%s",work.equipped&(1<<i)?"Placed - 2x remove":"Owned - 2x place");else snprintf(c.detail,sizeof(c.detail),"%lu coins (have %lu)",(unsigned long)shopPrice(i),(unsigned long)pet.coins);break;
     case Page::Haptics:c.icon=9;snprintf(c.title,sizeof(c.title),"%s",i==0?"Haptics":i==1?"Intensity":i==2?"Profile":"Test knock");if(i==0)snprintf(c.detail,sizeof(c.detail),"%s",hapticSettings.enabled?"On - 2x off":"Off - 2x on");else if(i==1)snprintf(c.detail,sizeof(c.detail),"%u%% - 2x cycle",unsigned(hapticSettings.intensity));else if(i==2)snprintf(c.detail,sizeof(c.detail),"%s",hapticSettings.profile==0?"Soft":hapticSettings.profile==1?"Balanced":"Expressive");else snprintf(c.detail,sizeof(c.detail),"2x preview");break;
     case Page::Settings:c.icon=9;if(i==4){snprintf(c.title,sizeof(c.title),"Motion");snprintf(c.detail,sizeof(c.detail),"%s",motionStateLabel(motionUiState()));}else if(i==3){snprintf(c.title,sizeof(c.title),"Haptics");snprintf(c.detail,sizeof(c.detail),"Feedback settings");}else if(i==0){snprintf(c.title,sizeof(c.title),"Brightness");snprintf(c.detail,sizeof(c.detail),"%s - 2x cycle",adventure.brightness==30?"Dim":adventure.brightness==90?"Normal":"Bright");}else{snprintf(c.title,sizeof(c.title),"%s",i==1?"I'm home":"I'm away");snprintf(c.detail,sizeof(c.detail),"Presence: %s",presence);}break;
-    case Page::Motion:c.icon=9;snprintf(c.title,sizeof(c.title),"%s",i==0?"Motion input":i==1?"Response":"Re-centre pose");
+    case Page::Motion:c.icon=9;snprintf(c.title,sizeof(c.title),"%s",i==0?"Motion input":i==1?"Sensitivity":"Re-centre pose");
         if(i==0)snprintf(c.detail,sizeof(c.detail),"%s",motionSettings.enabled?"On - 2x off":"Off - 2x on");
         else if(i==1)snprintf(c.detail,sizeof(c.detail),"%s - 2x cycle",motionSensitivityName(motionSettings.sensitivity));
         else snprintf(c.detail,sizeof(c.detail),"%s","Use this resting pose");break;
@@ -840,25 +836,6 @@ void fitText(int x,int y,int width,const char* text){
     }display.drawStr(x,y,b);
 }
 void rightText(int x,int y,const char* str){display.drawStr(x-display.getStrWidth(str),y,str);}
-
-// The same centre-based motion lane is reused in settings and navigation footers.
-void drawMotionLane(int x,int y,int w,bool live,float angle,float enter,float exit,bool locked){
-    const int center=x+w/2,half=(w-8)/2,cy=y+3;
-    display.drawHLine(x+4,cy,w-8);
-    display.drawVLine(center,y,7);
-    if(!live){display.drawFrame(center-1,y+1,3,5);return;}
-    const int leftEnter=motionSliderX(-enter,center,half,30.0f);
-    const int rightEnter=motionSliderX(enter,center,half,30.0f);
-    const int leftExit=motionSliderX(-exit,center,half,30.0f);
-    const int rightExit=motionSliderX(exit,center,half,30.0f);
-    display.drawVLine(leftEnter,y+1,5);display.drawVLine(rightEnter,y+1,5);
-    display.drawPixel(leftExit,cy);display.drawPixel(rightExit,cy);
-    int mark=motionSliderX(angle,center,half,30.0f);
-    if(mark<x+3)mark=x+3;if(mark>x+w-4)mark=x+w-4;
-    if(locked)display.drawFrame(mark-3,y,7,7);
-    else display.drawDisc(mark,cy,2);
-}
-
 // Centred text must never run off the panel: truncate with the same marker as
 // fitText instead of letting long strings clip mid-word at the right edge.
 void centerLine(int y,const char* str){
@@ -1070,46 +1047,53 @@ void drawNavigation(uint32_t now){
     }else if(nav.page==Page::Haptics){
         for(unsigned i=0;i<4;i++){MenuCard c=card(nav.page,i);int y=11+int(i)*11;bool on=nav.index==i;selectedBox(0,y,128,10,on);fitText(3,y+8,62,c.title);char v[20];if(i==0)snprintf(v,sizeof(v),"%s",hapticSettings.enabled?"ON":"OFF");else if(i==1)snprintf(v,sizeof(v),"%u%%",unsigned(hapticSettings.intensity));else if(i==2)snprintf(v,sizeof(v),"%s",hapticSettings.profile==0?"Soft":hapticSettings.profile==1?"Balanced":"Expressive");else snprintf(v,sizeof(v),"2x test");rightText(125,y+8,v);display.setDrawColor(1);}
     }else if(nav.page==Page::Motion){
-        // Motion controls are a live coach, not a sensor dashboard. One lane teaches
-        // left/right browsing; the hold rail and centre lock explain the next step.
+        // Glanceable motion health plus gesture cues: both axes against their
+        // deliberate-tilt marks, a hold-progress line, then the three controls.
         const MotionInputState st=motionUiState();
         const MotionCore& mc=motion.state();
-        const bool sensed=motion.available()&&motionSettings.enabled&&mc.baselineArmed();
-        const bool rollHot=sensed&&fabsf(mc.rollAngle())>=mc.enterThreshold();
-        const bool pitchHot=sensed&&fabsf(mc.pitchAngle())>=mc.enterThreshold();
-        char status[28];
-        if(st==MotionInputState::Absent)snprintf(status,sizeof(status),"MPU6050 not detected");
-        else if(st==MotionInputState::Off)snprintf(status,sizeof(status),"Motion input is off");
-        else if(st==MotionInputState::Arming)snprintf(status,sizeof(status),"Rest still to centre");
-        else if(st==MotionInputState::Gated)snprintf(status,sizeof(status),"Paused during focus");
-        else if(mc.navigationAxisLocked())snprintf(status,sizeof(status),"Return to centre");
-        else if(rollHot||pitchHot)snprintf(status,sizeof(status),"Hold steady to move");
-        else snprintf(status,sizeof(status),"Lean to browse");
-        fitText(3,17,122,status);
-        drawMotionLane(4,20,120,sensed,mc.rollAngle(),mc.enterThreshold(),mc.exitThreshold(),mc.navigationAxisLocked());
-        unsigned pct=0;
-        if(st==MotionInputState::Arming&&mc.baselineNeed())
-            pct=motionHoldPercent(mc.baselineProgress(),mc.baselineNeed());
-        else if(mc.navigationAxisLocked())
-            pct=motionHoldPercent(mc.neutralFor(now),mc.neutralRearmWindow());
-        else if(rollHot||pitchHot)
-            pct=motionHoldPercent(mc.stillFor(now),mc.settleWindow());
-        display.drawFrame(4,30,120,4);
-        if(pct)display.drawBox(5,31,118*pct/100,2);
-        if(st==MotionInputState::Arming){
-            char progress[24];motionProgressLabel(st,mc.baselineProgress(),mc.baselineNeed(),progress,sizeof(progress));
-            fitText(3,39,122,progress);
-        }else if(mc.navigationAxisLocked())fitText(3,39,122,"Centre to unlock the next step");
-        else fitText(3,39,122,"L/R browse   F open   B back");
-        const int xs[]={0,43,86};const char* names[]={"INPUT","FEEL","RESET"};
-        const char* values[]={motionSettings.enabled?"ON":"OFF",motionSensitivityName(motionSettings.sensitivity),"2x NOW"};
+        // Never present a stale reading as live: with no sensor or with input off
+        // the gauges show no marker and the angles read as unknown.
+        const bool live=st!=MotionInputState::Absent&&st!=MotionInputState::Off;
+        const bool rollHot=live&&mc.baselineArmed()&&fabsf(mc.rollAngle())>=mc.enterThreshold();
+        const bool pitchHot=live&&mc.baselineArmed()&&fabsf(mc.pitchAngle())>=mc.enterThreshold();
+        char status[24];
+        if(rollHot||pitchHot){
+            if(mc.tiltAxisState()!=0||mc.pitchAxisState()!=0)snprintf(status,sizeof(status),"Registered");
+            else{unsigned pct=unsigned(mc.stillFor(now)*100/mc.settleWindow());if(pct>100)pct=100;
+                snprintf(status,sizeof(status),"Hold %u%% %c",pct,rollHot?(mc.rollAngle()>0?'R':'L'):(mc.pitchAngle()>0?'B':'F'));}
+        }else motionProgressLabel(st,mc.baselineProgress(),mc.baselineNeed(),status,sizeof(status));
+        fitText(2,17,72,status);
+        // Pitch sign convention (MotionCore): positive = leaning back (TiltBack),
+        // negative = tipping forward (TiltForward); P- means "tipped forward".
+        char ang[20];if(live)snprintf(ang,sizeof(ang),"R%+d P%+d",int(mc.rollAngle()),int(mc.pitchAngle()));else snprintf(ang,sizeof(ang),"R-- P--");
+        rightText(126,17,ang);
+        // Two stacked gauges: roll on top, pitch below, matching the R/P readout.
+        // Tall ticks are the deliberate-tilt threshold, inner dots the neutral
+        // re-arm band; the marker widens once a gesture zone is reached.
+        const int ex=int(mc.enterThreshold()*60.0f/45.0f),nx=int(mc.exitThreshold()*60.0f/45.0f);
+        for(int g=0;g<2;g++){
+            const int y=19+g*4;const float angle=g?mc.pitchAngle():mc.rollAngle();
+            display.drawFrame(2,y,124,3);display.drawVLine(64,y-1,5);
+            if(live){
+                display.drawVLine(64-ex,y,3);display.drawVLine(64+ex,y,3);
+                display.drawPixel(64-nx,y+1);display.drawPixel(64+nx,y+1);
+                int mark=64+int(angle*60.0f/45.0f);if(mark<3)mark=3;if(mark>123)mark=123;
+                const bool hot=fabsf(angle)>=mc.enterThreshold();
+                display.drawBox(mark-(hot?2:1),y,hot?5:3,3);
+            }
+        }
+        // Hold cue: the line fills while a deliberate tilt settles; while centring
+        // it shows acquisition progress instead.
+        if(live&&mc.baselineArmed()&&(rollHot||pitchHot)){unsigned pct=unsigned(mc.stillFor(now)*100/mc.settleWindow());if(pct>100)pct=100;display.drawHLine(2,26,124*pct/100);}
+        else if(st==MotionInputState::Arming&&mc.baselineNeed())display.drawHLine(2,26,124*mc.baselineProgress()/mc.baselineNeed());
+        const char* labels[]={"Motion input","Sensitivity","Re-centre pose"};
         for(unsigned i=0;i<3;i++){
-            const int x=xs[i];const bool selected=nav.index==i;
-            selectedBox(x,42,42,12,selected);
-            if(!selected)display.drawFrame(x,42,42,12);
-            fitText(x+3,48,36,names[i]);
-            fitText(x+3,54,36,values[i]);
-            display.setDrawColor(1);
+            int y=28+int(i)*9;bool on=nav.index==i;selectedBox(0,y,128,9,on);fitText(3,y+7,72,labels[i]);
+            char v[16];
+            if(i==0)snprintf(v,sizeof(v),"%s",motionSettings.enabled?"ON":"OFF");
+            else if(i==1)snprintf(v,sizeof(v),"%s",motionSensitivityName(motionSettings.sensitivity));
+            else snprintf(v,sizeof(v),"2x now");
+            rightText(125,y+7,v);display.setDrawColor(1);
         }
     }else if(nav.page==Page::Care){
         const char* names[]={"Feed","Pet","Play","Rest"};const char* subs[]={"Snack","Love","Fun","Nap"};unsigned icons[]={13,0,14,15};
@@ -1171,12 +1155,7 @@ void drawNavigation(uint32_t now){
     if(toastText[0]&&now-toastAt<1800){display.drawBox(0,55,128,9);display.setDrawColor(0);centerLine(62,toastText);display.setDrawColor(1);}
     else if(reminderId>=0&&nav.page!=Page::Reminder&&!work.focusDeadline){
         display.drawHLine(0,55,128);centerLine(63,"Reminder waiting");
-    }else {display.drawHLine(0,55,128);if(!count)centerLine(63,"Hold Back");else if(nav.page==Page::Focus&&!work.focusDeadline&&!work.focusPaused)centerLine(63,motionDialHint(motionUiState()));else if(nav.page==Page::Stats||nav.page==Page::Aquarium)centerLine(63,"2x or hold: back");else if(nav.page==Page::Motion){centerLine(63,"Tilt test / 2x change / Hold back");}
-        else if(motionUiState()==MotionInputState::Ready&&nav.page!=Page::Confirm&&nav.page!=Page::Reminder&&nav.page!=Page::Stats&&nav.page!=Page::Aquarium){
-            display.drawStr(2,63,"Tilt");const MotionCore& mc=motion.state();
-            drawMotionLane(22,56,40,true,mc.rollAngle(),mc.enterThreshold(),mc.exitThreshold(),mc.navigationAxisLocked());
-            rightText(68,63,"2x OK");rightText(126,63,"Hold Back");
-        }else{display.drawStr(2,63,motionBrowseHint(motionUiState()));rightText(68,63,"2x OK");rightText(126,63,"Hold Back");}}
+    }else {display.drawHLine(0,55,128);if(!count)centerLine(63,"Hold Back");else if(nav.page==Page::Focus&&!work.focusDeadline&&!work.focusPaused)centerLine(63,motionDialHint(motionUiState()));else if(nav.page==Page::Stats||nav.page==Page::Aquarium)centerLine(63,"2x or hold: back");else{display.drawStr(2,63,motionBrowseHint(motionUiState()));rightText(68,63,"2x OK");rightText(126,63,"Hold Back");}}
     if(fsr.pressing()){unsigned w=unsigned(fsr.holdElapsed(now)*128/GestureInput::HoldTime);display.drawHLine(0,54,w>128?128:w);}
     else if(fsr.waiting()){display.drawBox(0,53,2,2);display.drawBox(4,53,2,2);}
     else if(now-nav.changedAt<160){unsigned w=uiEase(now-nav.changedAt,160,32);display.drawHLine(0,10,w);}
@@ -1264,12 +1243,11 @@ void sendMotion(){
     // thresholds and hold window so the UI can draw gesture cues, and the counters
     // that explain a gesture that did nothing. No raw sensor stream.
     const MotionCore& c=motion.state();char b[640];
-    snprintf(b,sizeof(b),"{\"ready\":%s,\"enabled\":%s,\"armed\":%s,\"state\":\"%s\",\"tier\":%u,\"progress\":%u,\"need\":%u,\"sensitivity\":%u,\"roll\":%d,\"pitch\":%d,\"tilt\":%u,\"enter\":%d,\"exit\":%d,\"settle\":%lu,\"still\":%lu,\"axisLocked\":%s,\"axis\":%u,\"neutralFor\":%lu,\"event\":\"%s\",\"lifted\":%s,\"flipped\":%s,\"navAllowed\":%s,\"companionAllowed\":%s,\"samples\":%lu,\"events\":%lu,\"gated\":%lu,\"coalesced\":%lu,\"faults\":%lu}",
+    snprintf(b,sizeof(b),"{\"ready\":%s,\"enabled\":%s,\"armed\":%s,\"state\":\"%s\",\"tier\":%u,\"progress\":%u,\"need\":%u,\"sensitivity\":%u,\"roll\":%d,\"pitch\":%d,\"tilt\":%u,\"enter\":%d,\"exit\":%d,\"settle\":%lu,\"still\":%lu,\"event\":\"%s\",\"lifted\":%s,\"flipped\":%s,\"navAllowed\":%s,\"companionAllowed\":%s,\"samples\":%lu,\"events\":%lu,\"gated\":%lu,\"coalesced\":%lu,\"faults\":%lu}",
         motion.available()?"true":"false",motionSettings.enabled?"true":"false",c.baselineArmed()?"true":"false",
         motionStateLabel(motionUiState()),unsigned(c.armTier()),unsigned(c.baselineProgress()),unsigned(c.baselineNeed()),
         unsigned(motionSettings.sensitivity),int(c.rollAngle()),int(c.pitchAngle()),unsigned(c.tiltFromNeutral()),
         int(c.enterThreshold()),int(c.exitThreshold()),(unsigned long)c.settleWindow(),(unsigned long)c.stillFor(millis()),
-        c.navigationAxisLocked()?"true":"false",unsigned(c.navigationAxis()),(unsigned long)c.neutralFor(millis()),
         c.lastEvent()==MotionEvent::None?"":motionEventName(c.lastEvent()),
         c.isLifted()?"true":"false",c.isFlipped()?"true":"false",c.navigationAllowed()?"true":"false",c.companionAllowed()?"true":"false",
         (unsigned long)c.sampleCount(),(unsigned long)c.eventCount(),(unsigned long)c.gateCount(),

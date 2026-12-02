@@ -3,6 +3,7 @@
 // values"). Drives MotionCore with synthetic motion traces so the arming, gating
 // and safety rules are proven on the host, not only on an enclosure.
 #include "MotionCore.h"
+#include "MotionMount.h"
 #include <cassert>
 #include <cmath>
 using namespace pocketpal;
@@ -63,6 +64,19 @@ static bool isNavigationOrPreview(MotionEvent e){
 }
 
 int main(){
+    // 0. prototype GY-521 transform: both vectors map identically into the
+    //    enclosure frame (pins toward OLED, package away from user).
+    { const MotionVector3 x=mpu6050ToPocketPal({1,0,0});
+      const MotionVector3 y=mpu6050ToPocketPal({0,1,0});
+      const MotionVector3 z=mpu6050ToPocketPal({0,0,1});
+      assert(x.x==0&&x.y==-1&&x.z==0);
+      assert(y.x==-1&&y.y==0&&y.z==0);
+      assert(z.x==0&&z.y==0&&z.z==-1);
+      const MotionVector3 v=mpu6050ToPocketPal({12,-4,2});
+      assert(v.x==4&&v.y==-12&&v.z==-2);
+    }
+
+
     // 1. a flat, still boot arms the neutral pose in the intended window and
     //    produces no events during acquisition.
     { Sim s; s.hold(0,0,24);

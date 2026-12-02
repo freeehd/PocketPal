@@ -66,7 +66,7 @@ public:
     static constexpr float TiltExitDeg=7.0f;
     static constexpr float HeldDeg=24.0f;               // considered "in hand"
     static constexpr uint32_t NavGapMs=180, CompanionGapMs=300, TapGapMs=60, ShakeGapMs=700;
-    static constexpr uint32_t SettleMs=120, NeutralRearmMs=100, PutDownMs=900, FlipMs=350, DoubleTapMs=320, IntentValidMs=400;
+    static constexpr uint32_t SettleMs=250, PutDownMs=900, FlipMs=350, DoubleTapMs=320, IntentValidMs=400;
     // A tap is a sharp acceleration TRANSIENT (a finger flick on the plush), not a
     // sustained force: the spike must decay back near 1 g within TapDecayMs, and
     // the enclosure must then stay quiet for TapStillMs. The decay+quiet sequence
@@ -107,7 +107,7 @@ private:
     // tap-like transients and used to emit Shake plus spurious Tap/DoubleTap
     // events for the same physical action - three different reactions at once.
     uint32_t firstSampleAt=0, lastNavAt=0, lastCompanionAt=0, lastTapAt=0, lastShakeAt=0;
-    uint32_t stillSince=0, movementSince=0, lastMovementAt=0, neutralSince=0;
+    uint32_t stillSince=0, movementSince=0, lastMovementAt=0;
     float gravX=0, gravY=0, gravZ=1, tiltAngle=0;
     // Neutral pose is kept as a unit gravity vector plus two in-plane axes, and
     // tilt is measured against that frame. Computing roll/pitch as
@@ -132,7 +132,6 @@ private:
     // "-1" state became 255, the edge test `next!=tiltState` never matched, and a
     // held tilt re-triggered a navigation attempt on every single sample.
     int8_t tiltState=0, pitchState=0;
-    uint8_t navAxis=0; // 0 centred, 1 roll selected, 2 pitch selected
     uint8_t tier=0, baselineCount=0, historyCount=0, historySlot=0;
     float baselineX=0, baselineY=0, baselineZ=0;
     bool stationarity[kHistory];
@@ -239,7 +238,7 @@ public:
     // short deliberate gestures this product allows.
     void begin(uint32_t now) {
         firstSampleAt=now; lastNavAt=0; lastCompanionAt=0; lastTapAt=0; lastShakeAt=0;
-        stillSince=0; movementSince=0; lastMovementAt=0; neutralSince=0; navAxis=0;
+        stillSince=0; movementSince=0; lastMovementAt=0;
         gravX=0; gravY=0; gravZ=1; tiltAngle=0;
         baseX=0; baseY=0; baseZ=1; axisXx=1; axisXy=0; axisXz=0; axisYx=0; axisYy=1; axisYz=0;
         prevMagnitude=0; shakeEnergy=0; tapAt=0; tapCount=0; tiltState=0; pitchState=0;
@@ -262,10 +261,10 @@ public:
         if(samples==1) firstSampleAt=now;
         // alpha 0.92 at 50 Hz gave a ~250 ms time constant, so a deliberate 22
         // degree tilt took roughly a second to cross TiltEnterDeg - far too slow
-        // to feel like a gesture. 0.75 reaches a 12 degree threshold in ~3 samples
-        // while still rejecting a single-sample desk vibration; the settled-pose
-        // gate below remains the real defence against incidental movement.
-        const float alpha=0.75f;
+        // to feel like a gesture. 0.82 settles in ~3 samples (~60 ms) while still
+        // rejecting single-sample desk vibration, and the settled-pose gate below
+        // remains the real defence against incidental movement.
+        const float alpha=0.82f;
         if(samples==1){ gravX=s.ax; gravY=s.ay; gravZ=s.az; }
         else {
             gravX=alpha*gravX+(1.0f-alpha)*s.ax;
@@ -344,29 +343,24 @@ public:
             if(emit(MotionEvent::Unflip,now,CompanionGapMs)!=EmitResult::Busy) flipped=false;
         }
 
-        // A lean is one intent, not two independent axis events. The strongest
-        // axis wins on a diagonal; the other axis is ignored until the enclosure
-        // returns to its neutral zone for NeutralRearmMs.
-        const float absRoll=absf_(latest.roll), absPitch=absf_(latest.pitch);
-        if(navAxis){
-            const bool neutral=absRoll<exitDeg&&absPitch<exitDeg&&!moving;
-            if(neutral){
-                if(!neutralSince) neutralSince=now;
-                if(uint32_t(now-neutralSince)>=NeutralRearmMs){
-                    navAxis=0; tiltState=0; pitchState=0; neutralSince=0;
-                }
-            }else neutralSince=0;
-        }else if(settled&&tiltAngle<NavMaxTiltDeg){
-            if(absRoll>=enterDeg||absPitch>=enterDeg){
-                if(absRoll>=absPitch){
-                    navAxis=1; tiltState=latest.roll>0?int8_t(1):int8_t(-1);
-                    ++attemptTilt;
-                    emit(tiltState>0?MotionEvent::TiltRight:MotionEvent::TiltLeft,now,NavGapMs);
-                }else{
-                    navAxis=2; pitchState=latest.pitch>0?int8_t(1):int8_t(-1);
-                    ++attemptPitch;
-                    emit(pitchState>0?MotionEvent::TiltBack:MotionEvent::TiltForward,now,NavGapMs);
-                }
+        // Navigation needs a settled pose, and a pose near neutral. Being
+        // carried or inverted must not browse menus.
+        if(settled&&tiltAngle<NavMaxTiltDeg){
+            const int8_t next=latest.roll>enterDeg?int8_t(1):
+                (latest.roll<-enterDeg?int8_t(-1):
+                 (absf_(latest.roll)<exitDeg?int8_t(0):tiltState));
+            if(next!=tiltState){
+                ++attemptTilt; tiltState=next;
+                if(next==1) emit(MotionEvent::TiltRight,now,NavGapMs);
+                else if(next==-1) emit(MotionEvent::TiltLeft,now,NavGapMs);
+            }
+            const int8_t nextPitch=latest.pitch>enterDeg?int8_t(1):
+                (latest.pitch<-enterDeg?int8_t(-1):
+                 (absf_(latest.pitch)<exitDeg?int8_t(0):pitchState));
+            if(nextPitch!=pitchState){
+                ++attemptPitch; pitchState=nextPitch;
+                if(nextPitch==1) emit(MotionEvent::TiltBack,now,NavGapMs);
+                else if(nextPitch==-1) emit(MotionEvent::TiltForward,now,NavGapMs);
             }
         }
 
@@ -438,10 +432,6 @@ public:
     const MotionReading& reading()const{ return latest; }
     bool baselineArmed()const{ return armed; }
     bool navigationAllowed()const{ return allowNav; }
-    bool navigationAxisLocked()const{ return navAxis!=0; }
-    uint8_t navigationAxis()const{ return navAxis; }
-    uint32_t neutralFor(uint32_t now)const{ return neutralSince?uint32_t(now-neutralSince):0; }
-    static constexpr uint32_t neutralRearmWindow(){ return NeutralRearmMs; }
     bool companionAllowed()const{ return allowCompanion; }
     uint8_t armTier()const{ return tier; }
     uint8_t baselineProgress()const{ return baselineCount; }

@@ -16,7 +16,7 @@ namespace pocketpal {
 
 struct MotionSettings {
     bool enabled=true;
-    uint8_t sensitivity=1;              // 0 gentle, 1 balanced, 2 quick
+    uint8_t sensitivity=1;              // 0 gentle, 1 normal, 2 bold
     bool valid()const{ return sensitivity<=2; }
 };
 
@@ -24,15 +24,12 @@ enum : size_t { MOTION_PREFS_SIZE=8 };
 
 inline void encodeMotion(const MotionSettings& s,uint8_t* b){
     for(size_t i=0;i<MOTION_PREFS_SIZE;i++) b[i]=0;
-    b[0]=s.enabled?1:0; b[1]=s.sensitivity; b[2]=2;
+    b[0]=s.enabled?1:0; b[1]=s.sensitivity; b[2]=1;
     write32(b+4,saveCRC(b,4));
 }
 inline bool decodeMotion(const uint8_t* b,size_t n,MotionSettings& out){
-    if(n!=MOTION_PREFS_SIZE||(b[2]!=1&&b[2]!=2)||read32(b+4)!=saveCRC(b,4)) return false;
+    if(n!=MOTION_PREFS_SIZE||!b[2]||read32(b+4)!=saveCRC(b,4)) return false;
     MotionSettings s; s.enabled=(b[0]&1)!=0; s.sensitivity=b[1];
-    // Version 1's Bold tier was overly sensitive for casual browsing. Preserve
-    // the user's enabled state but migrate that legacy value to Balanced.
-    if(b[2]==1&&s.sensitivity==2) s.sensitivity=1;
     if(!s.valid()) return false;
     out=s; return true;
 }
@@ -43,13 +40,13 @@ inline bool decodeMotion(const uint8_t* b,size_t n,MotionSettings& out){
 struct MotionTuning { float enterDeg; float exitDeg; uint32_t settleMs; };
 inline MotionTuning motionTuning(uint8_t level){
     switch(level){
-        case 0:  return MotionTuning{16.0f, 7.0f, 180};
-        case 2:  return MotionTuning{9.0f, 4.0f, 100};
-        default: return MotionTuning{12.0f, 5.0f, 120};
+        case 0:  return MotionTuning{18.0f, 9.0f, 400};
+        case 2:  return MotionTuning{10.0f, 5.0f, 180};
+        default: return MotionTuning{14.0f, 7.0f, 250};
     }
 }
 inline const char* motionSensitivityName(uint8_t level){
-    return level==0?"Gentle":level==2?"Quick":"Balanced";
+    return level==0?"Gentle":level==2?"Bold":"Normal";
 }
 
 // What the motion input can do right now. The UI must never imply a gesture will
@@ -68,17 +65,17 @@ inline MotionInputState motionInputState(bool transportReady,bool enabled,bool a
 inline const char* motionStateLabel(MotionInputState s){
     switch(s){
         case MotionInputState::Absent: return "No sensor";
-        case MotionInputState::Off:    return "Motion off";
+        case MotionInputState::Off:    return "Input off";
         case MotionInputState::Arming: return "Centring";
-        case MotionInputState::Gated:  return "Focus paused";
-        default:                       return "Ready";
+        case MotionInputState::Gated:  return "Focus hold";
+        default:                       return "Tilt ready";
     }
 }
 
 // Menu footer hint. The 5x7 face is 6px per glyph, so the left slot has room for
 // about six characters before the centred "2 OK" label.
 inline const char* motionBrowseHint(MotionInputState s){
-    return s==MotionInputState::Ready?"Tilt L/R":"1 Next";
+    return s==MotionInputState::Ready?"Tilt >":"1 Next";
 }
 
 // Focus setup doubles as the physical duration dial; say which control is live.
@@ -91,22 +88,6 @@ inline const char* motionDialHint(MotionInputState s){
 inline void motionProgressLabel(MotionInputState s,unsigned done,unsigned need,char* out,size_t n){
     if(s==MotionInputState::Arming&&need) snprintf(out,n,"Centring %u/%u",done,need);
     else snprintf(out,n,"%s",motionStateLabel(s));
-}
-
- 
-// Map a live angle to a horizontal OLED lane. Neutral is always centred;
-// out-of-range readings clamp at the ends rather than wrapping around.
-inline int motionSliderX(float degrees,int center,int halfWidth,float fullScaleDeg){
-    if(halfWidth<0) halfWidth=0;
-    if(!(fullScaleDeg>0.0f)||degrees!=degrees) return center;
-    if(degrees>fullScaleDeg) degrees=fullScaleDeg;
-    if(degrees<-fullScaleDeg) degrees=-fullScaleDeg;
-    const float offset=degrees*float(halfWidth)/fullScaleDeg;
-    return center+int(offset+(offset>=0.0f?0.5f:-0.5f));
-}
-inline unsigned motionHoldPercent(uint32_t elapsed,uint32_t required){
-    if(!required||elapsed>=required) return 100;
-    return unsigned((uint64_t(elapsed)*100u)/required);
 }
 
 } // namespace pocketpal
