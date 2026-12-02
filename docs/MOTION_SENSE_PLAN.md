@@ -236,3 +236,21 @@ Still to settle on hardware, in order: read the `[motion]` line while holding th
 device flat (is `base=1` reached, at which tier, and what is the sample rate),
 then tilt, then pickup and put-down, then tap and shake thresholds. Thresholds are
 to be tuned from those logs and the enclosure, not by loosening the safety gates.
+
+## UI around the motion controls
+
+Safari gains a Motion & gestures panel: live state, roll and pitch bars against a
+centre notch, the sample/event/gated/coalesced/fault counters, an input toggle, a
+sensitivity select and a re-centre action, plus a gesture table that states plainly
+that tilt browses and previews while the button confirms. It polls `/api/motion`
+once a second only while the panel is open and the tab is visible. `GET /api/motion`
+returns a bounded snapshot; `POST /api/motion` validates enabled/sensitivity and
+persists them, and `POST /api/motion-recenter` re-acquires the neutral pose. Both
+mutations keep the existing Basic auth and `X-PocketPal` header. Disabling motion
+takes effect even when NVS cannot be written, matching the haptics behaviour.
+
+On the OLED the motion state drives the footer and dial hints, a home-header
+chevron, the Settings detail line and the new Motion page described in OLED_UI.md.
+The OLED stays glanceable: no full management interface is duplicated there, and
+no raw sensor value reaches the renderer - it reads the same bounded snapshot the
+API serves.

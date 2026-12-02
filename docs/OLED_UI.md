@@ -11,3 +11,30 @@ The four category submenus now fit all their destinations on one screen (up to f
 ## Living burrow
 
 The default home scene is rendered in parallel by the SH1106 OLED and the Safari canvas. Keep their room composition aligned: a curtained day/night window, framed keepsake, swaying plant, resting nook, stitched rug and small ambient glints. The canvas uses the existing cream, chocolate, blush and leaf palette; the OLED uses native U8g2 primitives. The wall/floor details animate on a slow four-step cycle so they remain within the dirty-tile display budget. Safari freezes ambient movement when `prefers-reduced-motion` is enabled. Purchased decor and crafted placements continue to use the existing `equipped` and `placed` bits. The rabbit sprites, animation manifest, care state and away/adventure scenes are unchanged.
+
+## Motion-aware input hints
+
+The screen must not advertise a control that cannot work. A single helper derives
+the motion input state (no sensor, input off, centring, gated by focus, ready) and
+every surface reads from it: the menu footer's left slot shows `Tilt >` only when
+tilt will actually browse and `1 Next` otherwise, the focus dial says
+`Tilt +/-5m / 2x start` or `1 dial / 2x start` to match, and a three-pixel chevron
+appears in the home header only while tilt browsing is live. Settings lists
+`Motion` with that state as its detail line.
+
+## Motion page
+
+Device > Settings > Motion. A 14px status strip carries the state (or
+`Centring 7/24` while the neutral pose is being acquired), the live roll and pitch
+as `R+12 P-3`, and a centre-notched level whose marker tracks roll across +-45
+degrees. With no sensor or with input off the angles read `R-- P--` and no marker
+is drawn, so a stale reading is never shown as live. Below it are three rows:
+motion input on/off, sensitivity (Gentle / Normal / Bold), and re-centre pose,
+which re-acquires neutral from however the enclosure is resting now. Rows use the
+existing inverted selection and the page is itself browsable by tilt.
+
+Sensitivity changes only the deliberate-tilt threshold, the neutral re-arm band
+and the settled window (18/9/400, 14/7/250, 10/5/180). It never relaxes the rule
+that motion cannot commit work, and it is stored in a separate CRC-protected
+`motion-v1` preference record with read-back verification; the V8 gameplay save is
+untouched. Turning motion off applies in RAM even if storage cannot be written.
