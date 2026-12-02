@@ -12,35 +12,34 @@ The four category submenus now fit all their destinations on one screen (up to f
 
 The default home scene is rendered in parallel by the SH1106 OLED and the Safari canvas. Keep their room composition aligned: a curtained day/night window, framed keepsake, swaying plant, resting nook, stitched rug and small ambient glints. The canvas uses the existing cream, chocolate, blush and leaf palette; the OLED uses native U8g2 primitives. The wall/floor details animate on a slow four-step cycle so they remain within the dirty-tile display budget. Safari freezes ambient movement when `prefers-reduced-motion` is enabled. Purchased decor and crafted placements continue to use the existing `equipped` and `placed` bits. The rabbit sprites, animation manifest, care state and away/adventure scenes are unchanged.
 
-## Motion-aware input hints
+## Motion control language
 
-The screen must not advertise a control that cannot work. A single helper derives
-the motion input state (no sensor, input off, centring, gated by focus, ready) and
-every surface reads from it: the menu footer's left slot shows `Tilt >` only when
-tilt will actually browse and `1 Next` otherwise, the focus dial says
-`Tilt +/-5m / 2x start` or `1 dial / 2x start` to match, and a three-pixel chevron
-appears in the home header only while tilt browsing is live. Settings lists
-`Motion` with that state as its detail line.
+Motion is presented as an affordance, not a diagnostic. Whenever browsing by tilt
+is available, the navigation footer shows a compact centre-based lane with a live
+marker; the home header uses a smaller version. The lane reads left/right as
+previous/next, with the centre mark representing the re-arm zone. When motion is
+not available, centring, disabled or gated by focus, the footer falls back to the
+physical-input hint instead of promising a gesture. The focus duration dial says
+`Tilt +/-5m / 2x start` only when tilt can change its value.
+
 
 ## Motion page
 
-Device > Settings > Motion. The status strip carries the state (or
-`Centring 7/24` while the neutral pose is being acquired) and switches to gesture
-coaching while a deliberate tilt is in progress: `Hold 60% R` counts the settled
-window toward firing (R/L roll, F/B pitch), and `Registered` confirms the step and
-implies a return to centre. The live roll and pitch read as `R+12 P-3` above two
-stacked centre-notched gauges (roll top, pitch bottom) spanning +-45 degrees. Tall
-ticks mark the deliberate-tilt threshold and inner dots the neutral re-arm band
-for the current sensitivity; the marker widens inside a gesture zone. A one-pixel
-line under the gauges fills with hold progress, or with centring progress while
-arming. With no sensor or with input off the angles read `R-- P--` and no marker
-is drawn, so a stale reading is never shown as live. Below it are three rows:
-motion input on/off, sensitivity (Gentle / Normal / Bold), and re-centre pose,
-which re-acquires neutral from however the enclosure is resting now. Rows use the
-existing inverted selection and the page is itself browsable by tilt.
+Device > Settings > Motion is a live coach. A single horizontal lane shows the
+current roll position, the neutral centre, the re-arm band and the threshold ticks.
+The status line describes the next useful action: find centre, lean to browse,
+hold steady, return to centre, or pause during focus. A short progress rail shows
+baseline acquisition, the deliberate hold, or the centre-return dwell. Three compact
+controls expose input, response and re-centre without three full-width settings
+rows. The help line maps the directions directly: left/right browse, forward opens
+or previews, and back returns. Missing or disabled sensors never leave stale
+markers on screen.
 
-Sensitivity changes only the deliberate-tilt threshold, the neutral re-arm band
-and the settled window (18/9/400, 14/7/250, 10/5/180). It never relaxes the rule
-that motion cannot commit work, and it is stored in a separate CRC-protected
-`motion-v1` preference record with read-back verification; the V8 gameplay save is
-untouched. Turning motion off applies in RAM even if storage cannot be written.
+Motion has one-axis priority: a diagonal lean produces one action on its dominant
+axis, never two events. After a step, both roll and pitch must return inside the
+neutral band and remain there for 100 ms before another step is unlocked. Balanced
+is the default response (12° enter / 5° re-arm / 120 ms settle); Gentle is slower
+and needs a larger lean, while Quick is the most responsive. Sensitivity still
+cannot commit tasks, habits, reminders or focus; physical confirmation remains
+required. Preferences stay in their separate CRC-protected `motion-v1` record and
+do not alter the V8 gameplay save. Existing version-1 Bold preferences migrate to Balanced when loaded; new writes use the version-2 response map.

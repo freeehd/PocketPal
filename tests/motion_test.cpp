@@ -87,6 +87,16 @@ int main(){
       s.hold(18,0,60);
       assert(s.count(-40,0,40,MotionEvent::TiltLeft)==1); }
 
+    // 4b. A diagonal lean is one clear intent: the dominant axis wins and the
+    //     other axis cannot emit another action until the enclosure re-centres.
+    { Sim s; s.hold(0,0,40); unsigned right=0,diagonal=0,forward=0;
+      for(unsigned i=0;i<40;i++){ MotionEvent e=s.t(22,-15); if(e==MotionEvent::TiltRight)++right; if(e==MotionEvent::TiltForward||e==MotionEvent::TiltBack)++diagonal; }
+      assert(right==1&&diagonal==0&&s.c.navigationAxis()==1);
+      for(unsigned i=0;i<30;i++) assert(s.t(22,-15)==MotionEvent::None);
+      s.hold(0,0,20); assert(!s.c.navigationAxisLocked());
+      for(unsigned i=0;i<40;i++) if(s.t(0,-22)==MotionEvent::TiltForward)++forward;
+      assert(forward==1); }
+
     // 5. regression: lifting the rabbit and HOLDING it still used to be impossible
     //    after 1.2 s because pickup demanded recent movement.
     { Sim s; s.hold(0,0,40);
