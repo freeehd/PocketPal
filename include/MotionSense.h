@@ -179,26 +179,26 @@ public:
             if(bus->endTransmission()==0){address=candidate;acknowledged=true;break;}
         }
         if(!acknowledged){
-            Serial.printf("[motion] No I2C ACK at 0x%02X or 0x%02X; check VCC/GND/SDA/SCL and shared-bus wiring\\n",candidates[0],candidates[1]);
+            Serial.printf("[motion] No I2C ACK at 0x%02X or 0x%02X; check VCC/GND/SDA/SCL and shared-bus wiring\n",candidates[0],candidates[1]);
             return false;
         }
         uint8_t who=0;
         if(!readBytes(0x75,&who,1)){
-            Serial.printf("[motion] ACK at 0x%02X but WHO_AM_I read failed\\n",address);
+            Serial.printf("[motion] ACK at 0x%02X but WHO_AM_I read failed\n",address);
             return false;
         }
         if(who!=0x68){
-            Serial.printf("[motion] Device at 0x%02X returned WHO_AM_I=0x%02X (expected 0x68)\\n",address,who);
+            Serial.printf("[motion] Device at 0x%02X returned WHO_AM_I=0x%02X (expected 0x68)\n",address,who);
             return false;
         }
         if(!writeReg(0x6B,0x01)||!writeReg(0x1C,0x00)||
            !writeReg(0x1B,0x00)||!writeReg(0x1A,0x03)){
-            Serial.printf("[motion] MPU6050 at 0x%02X responded but configuration failed\\n",address);
+            Serial.printf("[motion] MPU6050 at 0x%02X responded but configuration failed\n",address);
             return false;
         }
         delay(100);
         ready=true;lastSample=millis();
-        Serial.printf("[motion] MPU6050 initialized at I2C 0x%02X\\n",address);
+        Serial.printf("[motion] MPU6050 initialized at I2C 0x%02X\n",address);
         return true;
     }
     bool available()const{return ready;}
