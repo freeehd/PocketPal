@@ -1,9 +1,41 @@
-#include <Arduino.h>
+﻿#include <Arduino.h>
 #include <WiFi.h>
 #include <WebServer.h>
 #include <Preferences.h>
 #include <ESPmDNS.h>
 #include <U8g2lib.h>
+#include <SPI.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_ST7735.h>
+
+#ifndef POCKETPAL_TFT_CS
+#define POCKETPAL_TFT_CS 7
+#endif
+#ifndef POCKETPAL_TFT_DC
+#define POCKETPAL_TFT_DC 2
+#endif
+#ifndef POCKETPAL_TFT_RST
+#define POCKETPAL_TFT_RST 3
+#endif
+#ifndef POCKETPAL_TFT_SCK
+#define POCKETPAL_TFT_SCK 4
+#endif
+#ifndef POCKETPAL_TFT_MOSI
+#define POCKETPAL_TFT_MOSI 6
+#endif
+#ifndef POCKETPAL_TFT_TAB
+#define POCKETPAL_TFT_TAB INITR_BLACKTAB
+#endif
+#ifndef POCKETPAL_TFT_ROTATION
+#define POCKETPAL_TFT_ROTATION 1
+#endif
+#ifndef POCKETPAL_TFT_SPI_HZ
+#define POCKETPAL_TFT_SPI_HZ 40000000UL
+#endif
+#ifndef POCKETPAL_TFT_BGR
+#define POCKETPAL_TFT_BGR 0
+#endif
+static_assert(POCKETPAL_TFT_SPI_HZ >= 1000000UL && POCKETPAL_TFT_SPI_HZ <= 80000000UL, "Invalid TFT SPI clock");
 #include <Wire.h>
 #include <esp_system.h>
 #include <esp_wifi.h>
@@ -33,7 +65,6 @@
 #include <freertos/task.h>
 #include <freertos/queue.h>
 #include "Life.h"
-#include "SpriteBlitter.h"
 #include <time.h>
 #ifndef POCKETPAL_I2C_SET_CLOCK
 #define POCKETPAL_I2C_SET_CLOCK 1
@@ -52,21 +83,36 @@ uint32_t nextFrameUs=0,missedFrames=0;
 #include "MotionUi.h"
 #include "Motion.h"
 #ifndef POCKETPAL_BUTTON_PIN
-#define POCKETPAL_BUTTON_PIN 2
+#define POCKETPAL_BUTTON_PIN 10
 #endif
 
 #include "Portal.h"
 #ifndef POCKETPAL_SDA
-#define POCKETPAL_SDA 8
+#define POCKETPAL_SDA 1
 #endif
 #ifndef POCKETPAL_SCL
-#define POCKETPAL_SCL 9
+#define POCKETPAL_SCL 0
 #endif
-static_assert(POCKETPAL_BUTTON_PIN!=POCKETPAL_SDA&&POCKETPAL_BUTTON_PIN!=POCKETPAL_SCL,"Button pin must not overlap OLED");
+static_assert(POCKETPAL_BUTTON_PIN!=POCKETPAL_SDA&&POCKETPAL_BUTTON_PIN!=POCKETPAL_SCL,"Button pin must not overlap I2C");
 static_assert(POCKETPAL_SERVO_PIN!=POCKETPAL_BUTTON_PIN&&POCKETPAL_SERVO_PIN!=POCKETPAL_SDA&&POCKETPAL_SERVO_PIN!=POCKETPAL_SCL,"Servo pin conflict");
 static_assert(POCKETPAL_BUZZER_PIN!=POCKETPAL_SERVO_PIN&&POCKETPAL_BUZZER_PIN!=POCKETPAL_BUTTON_PIN&&POCKETPAL_BUZZER_PIN!=POCKETPAL_SDA&&POCKETPAL_BUZZER_PIN!=POCKETPAL_SCL,"Buzzer pin conflict");
+static_assert(POCKETPAL_TFT_CS!=POCKETPAL_TFT_DC&&POCKETPAL_TFT_CS!=POCKETPAL_TFT_RST&&POCKETPAL_TFT_CS!=POCKETPAL_TFT_SCK&&POCKETPAL_TFT_CS!=POCKETPAL_TFT_MOSI&&
+              POCKETPAL_TFT_DC!=POCKETPAL_TFT_RST&&POCKETPAL_TFT_DC!=POCKETPAL_TFT_SCK&&POCKETPAL_TFT_DC!=POCKETPAL_TFT_MOSI&&
+              POCKETPAL_TFT_RST!=POCKETPAL_TFT_SCK&&POCKETPAL_TFT_RST!=POCKETPAL_TFT_MOSI&&POCKETPAL_TFT_SCK!=POCKETPAL_TFT_MOSI,"TFT pins must be distinct");
+static_assert(POCKETPAL_TFT_CS!=POCKETPAL_SDA&&POCKETPAL_TFT_CS!=POCKETPAL_SCL&&POCKETPAL_TFT_CS!=POCKETPAL_BUTTON_PIN&&POCKETPAL_TFT_CS!=POCKETPAL_SERVO_PIN&&POCKETPAL_TFT_CS!=POCKETPAL_BUZZER_PIN&&
+              POCKETPAL_TFT_DC!=POCKETPAL_SDA&&POCKETPAL_TFT_DC!=POCKETPAL_SCL&&POCKETPAL_TFT_DC!=POCKETPAL_BUTTON_PIN&&POCKETPAL_TFT_DC!=POCKETPAL_SERVO_PIN&&POCKETPAL_TFT_DC!=POCKETPAL_BUZZER_PIN&&
+              POCKETPAL_TFT_RST!=POCKETPAL_SDA&&POCKETPAL_TFT_RST!=POCKETPAL_SCL&&POCKETPAL_TFT_RST!=POCKETPAL_BUTTON_PIN&&POCKETPAL_TFT_RST!=POCKETPAL_SERVO_PIN&&POCKETPAL_TFT_RST!=POCKETPAL_BUZZER_PIN&&
+              POCKETPAL_TFT_SCK!=POCKETPAL_SDA&&POCKETPAL_TFT_SCK!=POCKETPAL_SCL&&POCKETPAL_TFT_SCK!=POCKETPAL_BUTTON_PIN&&POCKETPAL_TFT_SCK!=POCKETPAL_SERVO_PIN&&POCKETPAL_TFT_SCK!=POCKETPAL_BUZZER_PIN&&
+              POCKETPAL_TFT_MOSI!=POCKETPAL_SDA&&POCKETPAL_TFT_MOSI!=POCKETPAL_SCL&&POCKETPAL_TFT_MOSI!=POCKETPAL_BUTTON_PIN&&POCKETPAL_TFT_MOSI!=POCKETPAL_SERVO_PIN&&POCKETPAL_TFT_MOSI!=POCKETPAL_BUZZER_PIN,"TFT pin conflicts with peripheral");
 using namespace pocketpal;
-U8G2_SH1106_128X64_NONAME_F_HW_I2C display(U8G2_R0,U8X8_PIN_NONE,POCKETPAL_SCL,POCKETPAL_SDA);
+// 32-color Cozy PocketPal hardware palette (matches Portal.h art direction).
+// TEMP: Retro display experiment — current display disabled.
+// #include "DisplayTft.h"
+#include "RetroDisplay.h"
+#include "RetroSprites.h"
+// TEMP: Retro display experiment — RetroDisplay.h owns the TFT instance.
+// Adafruit_ST7735 tft(&SPI, POCKETPAL_TFT_CS, POCKETPAL_TFT_DC, POCKETPAL_TFT_RST);
+VirtualU8g2 display;
 WebServer server(80);
 Preferences prefs;
 Pet pet;
@@ -272,21 +318,6 @@ void buildWifiQR(){
         && qrcode_initText(&wifiQR,wifiQRBytes,3,ECC_LOW,payload)==0;
     Serial.printf("[setup] Wi-Fi QR %s\n",qrReady?"ready":"unavailable; use text");
 }
-void drawSetupQR(){
-    // Standard dark modules on a light field, including a 4-module quiet zone.
-    constexpr uint8_t scale=1, quiet=4, x0=2, y0=13;
-    const uint8_t side=(wifiQR.size+2*quiet)*scale;
-    display.setDrawColor(1);display.drawBox(x0,y0,side,side);
-    display.setDrawColor(0);
-    for(uint8_t y=0;y<wifiQR.size;y++)for(uint8_t x=0;x<wifiQR.size;x++)
-        if(qrcode_getModule(&wifiQR,x,y))display.drawBox(x0+(x+quiet)*scale,y0+(y+quiet)*scale,scale,scale);
-    display.setDrawColor(1);
-    display.drawStr(0,8,"scan to join wi-fi");
-    display.drawStr(43,20,apName.c_str());
-    display.drawStr(43,32,"iPhone Camera");
-    display.drawStr(43,44,"tap for password");
-    display.drawStr(0,63,"then 192.168.4.1");
-}
 bool applyAction(Action action,uint32_t now,FeedbackSource source=FeedbackSource::Button){
     if(acted&&uint32_t(now-lastAction)<900){feedback(Effect::Error,source);return false;}
     acted=true;lastAction=now;Pet previous=pet;pet.act(action);reaction=action;reactionAt=now;reacting=true;life.react(action,now);
@@ -385,366 +416,49 @@ void loadPet(){
     // Keep the legacy key intact, even after a successful migration.
     dirty=true;savePet("initial");
 }
-// Run-based compositing: transparent pixels leave the room intact.
-SpriteBlitter spriteBlitter;
-void drawSprite(uint8_t frame,int x,int y,bool flip){
-    spriteBlitter.draw(display.getBufferPtr(),frame,x,y,flip);
-}
-uint8_t previousBuffer[1024];
-bool displaySynced=false;
-uint32_t displayFrames=0,displayTransfers=0,displaySkipped=0,displayMicros=0,displayPeak=0;
-void flushDisplay(){
-    uint32_t start=micros();++displayFrames;
-    const uint8_t* buf=display.getBufferPtr();
-    if(!displaySynced){display.sendBuffer();memcpy(previousBuffer,buf,sizeof(previousBuffer));displaySynced=true;}
-    else{
-        uint8_t left[8],right[8];unsigned tiles=0,rows=0;
-        for(unsigned row=0;row<8;row++){
-            left[row]=16;right[row]=0;
-            for(unsigned tile=0;tile<16;tile++){
-                unsigned offset=row*128+tile*8;
-                if(memcmp(buf+offset,previousBuffer+offset,8)!=0){if(left[row]==16)left[row]=tile;right[row]=tile;}
-            }
-            if(left[row]!=16){tiles+=right[row]-left[row]+1;++rows;}
-        }
-        if(!tiles){++displaySkipped;return;}
-        if(tiles+rows*2>=112)display.sendBuffer();
-        else for(unsigned row=0;row<8;row++)if(left[row]!=16)display.updateDisplayArea(left[row],row,right[row]-left[row]+1,1);
-        memcpy(previousBuffer,buf,sizeof(previousBuffer));
-    }
-    ++displayTransfers;uint32_t us=micros()-start;displayMicros+=us;if(us>displayPeak)displayPeak=us;
-}
-void rightText(int x,int y,const char* str);
-void drawBurrowHeart(int x,int y);
-void drawBurrowSparkle(int x,int y);
-void fitText(int x,int y,int width,const char* text);
-void drawFocusHome(uint32_t now){
-    const uint32_t u=utcNow(),r=u&&work.focusDeadline>u?work.focusDeadline-u:0,total=work.focusMinutes*60;
-    display.setFont(u8g2_font_5x7_tr);
-    display.drawStr(2,7,"focus together");
-    if(u&&pet.zoneSet){
-        unsigned m=unsigned((int64_t(u)/60+pet.utcOffset+1440)%1440);
-        char clk[8];snprintf(clk,sizeof(clk),"%02u:%02u",m/60,m%60);
-        rightText(126,7,clk);
-    }
-    display.drawHLine(0,9,128);
-
-    char t[16];snprintf(t,sizeof(t),"%02lu:%02lu",(unsigned long)(r/60),(unsigned long)(r%60));
-    display.setFont(u8g2_font_10x20_tr);
-    display.drawStr(2,32,u?t:"--:--");
-    display.setFont(u8g2_font_5x7_tr);
-    if(!u)display.drawStr(2,43,"syncing time");
-    else if(focusTaskSlot>=0&&focusTaskSlot<int(WORK_SLOTS)&&work.tasks[focusTaskSlot].title[0])
-        fitText(2,43,78,work.tasks[focusTaskSlot].title);
-    else display.drawStr(2,43,"reading together");
-
-    display.drawRFrame(2,46,76,6,2);
-    if(u&&total>r){
-        unsigned fill=unsigned(72ULL*(total-r)/total);
-        if(fill)display.drawBox(4,48,fill,2);
-    }
-    if(((now/480)%3)!=0)drawBurrowSparkle(82,16);
-    drawSprite(life.frame(now),86,13+life.sample(now).lift+breathOffset(now)+anticipationPx(life.previewAge(now)),life.facingLeft());
-    display.drawHLine(0,55,128);
-    display.drawStr(2,63,"hold pause");
-    rightText(126,63,"2x menu");
-}
-void weatherIcon(int x,int y,WeatherKind kind,bool day){
-    if(kind==WeatherKind::Clear){if(day){display.drawCircle(x+4,y+4,2);display.drawPixel(x+4,y);display.drawPixel(x+4,y+8);display.drawPixel(x,y+4);display.drawPixel(x+8,y+4);}else{display.drawDisc(x+4,y+4,3);display.setDrawColor(0);display.drawDisc(x+6,y+2,3);display.setDrawColor(1);}return;}
-    if(kind==WeatherKind::Fog){for(int i=1;i<8;i+=3)display.drawHLine(x,y+i,9);return;}
-    display.drawCircle(x+3,y+3,2);display.drawCircle(x+6,y+4,2);display.drawHLine(x+1,y+6,7);
-    if(kind==WeatherKind::Rain){display.drawLine(x+2,y+7,x+1,y+8);display.drawLine(x+5,y+7,x+4,y+8);display.drawLine(x+8,y+7,x+7,y+8);}
-    else if(kind==WeatherKind::Storm){display.drawLine(x+5,y+5,x+3,y+7);display.drawHLine(x+3,y+7,4);display.drawLine(x+6,y+7,x+4,y+9);}
-    else if(kind==WeatherKind::Snow){display.drawPixel(x+1,y+8);display.drawPixel(x+4,y+7);display.drawPixel(x+7,y+8);}
-}
-void drawHomeHeader(uint32_t utc){
-    const uint32_t now=millis();
-    char clock[8]="--:--";if(utc&&pet.zoneSet){unsigned min=unsigned((int64_t(utc)/60+pet.utcOffset+1440)%1440);snprintf(clock,sizeof(clock),"%02u:%02u",min/60,min%60);}
-    display.setFont(u8g2_font_5x7_tr);int tx=128-display.getStrWidth(clock);display.drawStr(tx,7,clock);int left=tx-3;
-    // Everything to the right of the name is optional, and the name is not: each
-    // item is admitted only if a usable name gutter survives. Before this, a full
-    // header (weather + link dot + motion capsule) ate the name completely, which
-    // reads as a broken device rather than a dense one.
-    const int nameMin=44;
-    if(weatherLocation.enabled){
-        char wx[20];WeatherKind kind=WeatherKind::Clear;bool show=false;
-        if(weather.fresh(utc)){kind=weatherKind(weather.code);bool wet=kind==WeatherKind::Rain||kind==WeatherKind::Storm;
-            if(wet&&weather.rain<=100)snprintf(wx,sizeof(wx),"%u%%",unsigned(weather.rain));else snprintf(wx,sizeof(wx),"%dC",int(weather.temp));show=true;}
-        else snprintf(wx,sizeof(wx),"--");
-        const int block=11+display.getStrWidth(wx);
-        if(left-block>=nameMin){left-=block;weatherIcon(left,0,kind,weather.day);display.drawStr(left+11,7,wx);left-=3;}
-    }
-    if(WiFi.status()==WL_CONNECTED&&left-6>=nameMin){left-=6;display.drawPixel(left+2,3);display.drawHLine(left,5,5);}
-    // Kinetic 2D horizon capsule shows centring scan, live tilt, dwell pull and lift pips.
-    const MotionInputState mst=motionUiState();
-    if((mst==MotionInputState::Ready||mst==MotionInputState::Arming)&&left-16>=nameMin){
-        left-=16;const MotionCore& mc=motion.state();const int mid=left+7;
-        const bool flash=mst==MotionInputState::Ready&&motionRig.rippleActive(now,200);
-        if(flash){display.drawRBox(left,1,15,7,2);display.setDrawColor(0);}
-        else display.drawRFrame(left,1,15,7,2);
-        if(mst==MotionInputState::Arming){
-            int scan=left+2+int((now/90)%11);
-            display.drawPixel(mid,4);display.drawVLine(scan,2,5);
-        }else{
-            display.drawPixel(mid,1);display.drawPixel(mid,7);
-            int mx=motionSliderX(motionRig.roll(),mid,5,28.0f);
-            int my=4-(motionRig.pitch()>8.0f?1:(motionRig.pitch()<-8.0f?-1:0));
-            if(fabsf(mc.rollAngle())>=mc.enterThreshold()&&!mc.navigationAxisLocked()){
-                int x0=mx<mid?mx:mid,w=(mx<mid?mid-mx:mx-mid)+1;
-                display.drawHLine(x0,4,w);
-            }
-            if(mc.navigationAxisLocked())display.drawFrame(mx-1,2,3,5);
-            else display.drawBox(mx-1,my-1,3,3);
-            if(mc.isLifted()){display.drawPixel(left,0);display.drawPixel(left+14,0);}
-        }
-        display.setDrawColor(1);
-    }
-    // Clamp against the gutter, then shorten with a marker: an empty header slot
-    // is worse than a visibly shortened name.
-    char name[17];snprintf(name,sizeof(name),"%s",pet.name);
-    const int nameRoom=left-3;
-    while(name[0]&&display.getStrWidth(name)>nameRoom)name[strlen(name)-1]=0;
-    if(!name[0]&&nameRoom>=12)snprintf(name,sizeof(name),"..");
-    display.drawStr(0,7,name);
-}
-
-void drawBurrowHeart(int x,int y){
-    display.drawBox(x,y,2,2);
-    display.drawBox(x+4,y,2,2);
-    display.drawHLine(x-1,y+2,8);
-    display.drawHLine(x,y+4,6);
-    display.drawHLine(x+1,y+6,4);
-}
-void drawBurrowSparkle(int x,int y){
-    display.drawVLine(x,y-2,5);
-    display.drawHLine(x-2,y,5);
-    display.drawPixel(x-1,y-1);
-    display.drawPixel(x+1,y+1);
-}
-void drawBurrow(uint32_t now,bool night){
-    const uint8_t phase=uint8_t((now/420)%4);
-    const int baseSway=phase==1?1:phase==3?-1:0;
-    int sway=baseSway+motionRig.swayPx();
-    if(sway<-3)sway=-3;
-    if(sway>3)sway=3;
-    const int skyDx=motionRig.skyDx(),skyDy=motionRig.skyDy(),roomDx=motionRig.roomDx();
-    const bool twinkle=(now/320)%3!=0;
-
-    // Warm little wall, a tiny repeating wallpaper motif and a planked floor.
-    display.drawHLine(0,9,128);
-    for(int px=40;px<93;px+=13){display.drawPixel(px+roomDx,12);display.drawPixel(px+1+roomDx,13);}
-    display.drawHLine(0,50,128);
-    for(int px=24;px<128;px+=25)display.drawVLine(px,51,3);
-    display.drawHLine(0,54,128);
-    display.drawRFrame(28,48,72,6,2);
-    display.drawHLine(34,49,7);display.drawHLine(87,49,7);
-    drawBurrowHeart(36,47);drawBurrowHeart(87,47);
-
-    // Window: inverse 2.5D sky parallax framed behind mullions and curtains.
-    display.drawRFrame(3,11,33,28,3);
-    display.drawRFrame(6,14,27,22,2);
-    if(night){
-        display.drawDisc(25+skyDx,19+skyDy,3);
-        display.setDrawColor(0);display.drawDisc(27+skyDx,17+skyDy,3);display.setDrawColor(1);
-        display.drawPixel(11+skyDx,19+skyDy);display.drawPixel(14+skyDx,22+skyDy);display.drawPixel(28+skyDx,29+skyDy);
-        if(twinkle)drawBurrowSparkle(12+skyDx,27+skyDy);
-    }else{
-        display.drawCircle(25+skyDx,19+skyDy,3);
-        display.drawPixel(25+skyDx,15+skyDy);display.drawPixel(25+skyDx,23+skyDy);
-        display.drawPixel(21+skyDx,19+skyDy);display.drawPixel(29+skyDx,19+skyDy);
-        display.drawLine(8,31+skyDy,14+skyDx/2,27+skyDy);display.drawLine(14+skyDx/2,27+skyDy,20,31+skyDy);
-        display.drawLine(20,31+skyDy,25+skyDx/2,28+skyDy);display.drawLine(25+skyDx/2,28+skyDy,31,31+skyDy);
-        display.drawHLine(8,32,23);
-        display.drawHLine(10+skyDx,20+skyDy,5);display.drawPixel(12+skyDx,19+skyDy);display.drawPixel(15+skyDx,20+skyDy);
-    }
-    display.drawVLine(19,15,20);display.drawHLine(7,25,25);
-    display.drawLine(4,12,9,19);display.drawLine(34,12,29,19);
-    display.drawVLine(6,19,12);display.drawVLine(32,19,12);
-
-    // Framed keepsake shifts with room parallax; potted plant swings on damped pendulum.
-    display.drawRFrame(103+roomDx,11,22,18,2);
-    drawBurrowHeart(111+roomDx,17);
-    display.drawHLine(108+roomDx,25,12);
-    display.drawLine(14,44,14+sway,36);
-    display.drawLine(14+sway,40,9+sway,35);
-    display.drawLine(14+sway,39,20+sway,34);
-    display.drawDisc(9+sway,35,2);display.drawDisc(20+sway,34,2);
-    display.drawPixel(15+sway,32);
-    display.drawRFrame(7,44,15,9,2);display.drawHLine(9,46,11);
-
-    // A soft bed and a little carrot toy beside the rug.
-    display.drawRFrame(101,40,26,13,3);
-    display.drawRFrame(103,42,22,7,2);
-    display.drawRFrame(104,42,8,4,2);
-    display.drawHLine(115,46,8);
-    const int toyBob=phase==0?1:0;
-    display.drawLine(91,47-toyBob,93,44-toyBob);display.drawLine(93,44-toyBob,95,47-toyBob);
-    display.drawPixel(92,43-toyBob);display.drawPixel(94,43-toyBob);
-
-    // Keep the existing unlocks and crafted decorations in their original slots.
-    if(work.equipped&1){
-        display.drawVLine(95,35,8);display.drawHLine(91,43,10);
-        display.drawTriangle(90,35,101,35,95,26);display.drawHLine(93,35,5);
-    }
-    if(work.equipped&2){
-        display.drawHLine(99,13,26);display.drawHLine(99,31,26);
-        display.drawVLine(100,14,17);display.drawVLine(124,14,17);
-        for(int bx=102;bx<121;bx+=5)display.drawFrame(bx,18,4,12);
-    }
-    if(work.equipped&4){
-        display.drawCircle(16+sway,35,2);display.drawCircle(8+sway,38,2);
-        display.drawPixel(13+sway,32);
-    }
-    if(adventure.placed&1){
-        display.drawCircle(40+roomDx,17,5);display.drawPixel(40+roomDx,12);
-        drawBurrowHeart(37+roomDx,15);
-    }
-    if(adventure.placed&2){
-        display.drawHLine(22,43,12);display.drawHLine(23,45,10);
-        display.drawVLine(24,46,6);display.drawVLine(31,46,6);
-    }
-    if(adventure.placed&4){
-        display.drawHLine(87,11,11);
-        display.drawLine(89,12,89+sway,18);display.drawLine(94,12,94+sway,20);display.drawLine(98,12,98+sway/2,17);
-        display.drawCircle(89+sway,20,1);
-    }
-    if(twinkle){drawBurrowSparkle(40+skyDx,34);drawBurrowSparkle(91-skyDx,31);}
-}
-unsigned todayTaskCount();
-unsigned todayTaskDone();
-unsigned todayHabitCount();
-unsigned todayHabitDone();
-unsigned todayWorkTotal();
-unsigned todayWorkDone();
-void fitText(int x,int y,int width,const char* text);
-void rightText(int x,int y,const char* str);
-void drawProductivityFooter(uint32_t now,bool away){
-    // Keep the rabbit and room visible: productivity lives in a quiet two-line
-    // footer rather than a modal overlay across the companion.
-    display.drawHLine(0,54,128);
-    if(reminderId>=0&&!work.focusDeadline){
-        display.drawStr(2,62,"due");
-        char title[25];snprintf(title,sizeof(title),"%.20s",reminderText);
-        fitText(28,62,80,title);
-        display.drawStr(111,62,"2x");
-        return;
-    }
-    if(work.focusDeadline){
-        uint32_t t=utcNow(),remain=t&&work.focusDeadline>t?work.focusDeadline-t:0;
-        char timer[26];if(!t)snprintf(timer,sizeof(timer),"focus - no clock");else snprintf(timer,sizeof(timer),"focus %02lu:%02lu",(unsigned long)(remain/60),(unsigned long)(remain%60));
-        display.drawStr(2,62,timer);return;
-    }
-    if(work.focusPaused){fitText(2,62,124,"focus paused - hold");return;}
-    if(adventure.ready(utcNow())){display.drawStr(2,62,"loot ready");rightText(126,62,"2x menu");return;}
-    if(away){
-        uint32_t u=utcNow();char trip[26];
-        if(u&&adventure.deadline>u)snprintf(trip,sizeof(trip),"away %lu min",(unsigned long)((adventure.deadline-u+59)/60));
-        else snprintf(trip,sizeof(trip),"returning");
-        display.drawStr(2,62,trip);return;
-    }
-    // One job per line: the next thing to do reads from the left edge, the
-    // fraction sits on the right edge, and the 2 px meter that used to sit
-    // between them (invisible on a 1-bit panel) lives on Today where it belongs.
-    const unsigned due=todayWorkTotal(),done=todayWorkDone();
-    char count[8];snprintf(count,sizeof(count),"%u/%u",done,due);
-    // Numbers tick when they change: a 1 px drop that settles in kSettleMs. A
-    // counter that silently swaps digits reads as a refreshed texture, not a value.
-    static uint32_t lastDone=0,lastDue=0,tickAt=0;
-    if(done!=lastDone||due!=lastDue){lastDone=done;lastDue=due;tickAt=now;}
-    const int tick=uint32_t(now-tickAt)<kSettleMs?-1:0;
-    rightText(126,62+tick,count);
-    const int textRoom=126-display.getStrWidth(count)-8;
-    char line[32];bool found=false;
-    for(unsigned i=0;i<WORK_SLOTS;i++)if(work.tasks[i].title[0]&&!work.tasks[i].done){
-        snprintf(line,sizeof(line),"> %.20s",work.tasks[i].title);found=true;break;
-    }
-    if(!found)for(unsigned i=0;i<WORK_SLOTS;i++)if(work.day&&work.habits[i].title[0]&&scheduled(work.habits[i],work.day)&&work.habits[i].progress<work.habits[i].target){
-        snprintf(line,sizeof(line),"> %.20s",work.habits[i].title);found=true;break;
-    }
-    // The idle line teaches the one affordance a new user needs: double tap opens
-    // the menu. Static, not a rotating tutorial.
-    if(!found)snprintf(line,sizeof(line),due?"all done":motionUiState()==MotionInputState::Ready?"2x menu":"2x menu");
-    fitText(2,62,textRoom,line);
-}
-void drawHabitat(uint32_t now){
-    const bool night=nightTime();
-    const bool away=adventure.active()&&!adventure.ready(utcNow())&&!work.focusDeadline;
-    if(work.focusDeadline){
-        drawFocusHome(now);
-        return;
-    }
-    if(away){
-        display.drawHLine(0,53,128);
-        if(adventure.destination==0){for(int x=5;x<128;x+=19){display.drawVLine(x,43,10);display.drawCircle(x,40,3);display.drawPixel(x,39);}}
-        else if(adventure.destination==1){for(int x=8;x<128;x+=28){display.drawTriangle(x-7,36,x,14,x+7,36);display.drawVLine(x,36,17);}}
-        else{display.drawCircle(112,17,6);for(int y=36;y<53;y+=5)for(int x=2+(y%3)*5;x<126;x+=21)display.drawHLine(x,y,10);}
-    }else drawBurrow(now,night);
-    int x=life.position(now);
-    MotionSample sample=life.sample(now);
-    // Contact shadow remains on floor as the bunny arcs above it.
-    if(sample.lift<0){int w=18+sample.lift;display.drawHLine(x+20-w/2,53,w);}
-    drawSprite(sample.frame,x,14+sample.lift+breathOffset(now)+anticipationPx(life.previewAge(now)),life.facingLeft());
-    drawHomeHeader(utcNow());
-    if(life.animation()==Clip::Sleep||life.animation()==Clip::Dream||life.animation()==Clip::SleepSigh){uint32_t t=life.phase(now);int dy=int(t/550);display.drawStr(x+29,22-dy,"z");display.drawStr(x+35,16-dy,"Z");}
-    if(life.activity()==Activity::Cuddle){int h=x+30;display.drawBox(h,12,2,2);display.drawBox(h+3,12,2,2);display.drawBox(h,14,5,1);display.drawBox(h+1,15,3,1);display.drawPixel(h+2,16);}
-    if(life.activity()==Activity::Curious)display.drawStr(x+35,15,"?");
-    const MotionCore& mc=motion.state();
-    if(motionRig.rippleActive(now,420)){
-        const MotionEvent ev=motionRig.lastEvent();
-        if(ev==MotionEvent::Tap||ev==MotionEvent::DoubleTap||ev==MotionEvent::Pickup||ev==MotionEvent::Shake){
-            const int r=motionRig.rippleRadius(now,14,420),cx=x+20,cy=28,diag=(r*7)/10;
-            display.drawPixel(cx-r,cy);display.drawPixel(cx+r,cy);display.drawPixel(cx,cy-r/2-2);
-            display.drawPixel(cx-diag,cy-diag/2);display.drawPixel(cx+diag,cy-diag/2);
-        }
-    }
-    if(motion.available()&&motionSettings.enabled&&mc.isFlipped()){
-        display.setDrawColor(0);display.drawBox(38,11,52,9);
-        display.setDrawColor(1);display.drawRFrame(38,11,52,9,2);
-        display.drawStr(42,18,"zZ Resting");
-    }else if(motionUiState()==MotionInputState::Ready&&!mc.navigationAxisLocked()){
-        const unsigned tension=motionTensionPercent(mc.rollAngle(),mc.pitchAngle(),mc.enterThreshold());
-        const MotionDominantDir dir=motionDominantDir(mc.rollAngle(),mc.pitchAngle(),mc.enterThreshold()*0.48f);
-        if(dir!=MotionDominantDir::None&&tension>=48){
-            const bool hot=fabsf(mc.rollAngle())>=mc.enterThreshold()||fabsf(mc.pitchAngle())>=mc.enterThreshold();
-            const unsigned dwell=hot?motionHoldPercent(mc.stillFor(now),mc.settleWindow()):0u;
-            int slide=6+int((tension-48u)*34u/52u);
-            if(slide>40)slide=40;
-            if(dir==MotionDominantDir::Right){
-                int px=128-slide;
-                display.setDrawColor(0);display.drawBox(px,24,slide,13);
-                display.setDrawColor(1);display.drawRFrame(px,24,slide+3,13,2);
-                if(dwell){int h=int(9u*dwell/100u);if(h)display.drawBox(px+2,35-h,2,h);}
-                fitText(px+5,33,slide-5,work.focusPaused?"resume>":"focus>");
-            }else if(dir==MotionDominantDir::Left){
-                display.setDrawColor(0);display.drawBox(0,24,slide,13);
-                display.setDrawColor(1);display.drawRFrame(-3,24,slide+3,13,2);
-                if(dwell){int h=int(9u*dwell/100u);if(h)display.drawBox(slide-4,35-h,2,h);}
-                fitText(2,33,slide-6,"<Tasks");
-            }else if(dir==MotionDominantDir::Forward){
-                int h=5+int((tension-48u)*6u/52u);
-                if(h>11)h=11;
-                display.setDrawColor(0);display.drawBox(39,9,50,h);
-                display.setDrawColor(1);display.drawRFrame(39,7,50,h+2,2);
-                if(dwell){int w=int(44u*dwell/100u);if(w)display.drawHLine(42,8+h,w);}
-                if(h>=9)display.drawStr(45,17,reminderId>=0?"v Due":"v Today");
-            }
-        }
-    }
-    drawProductivityFooter(now,away);
-}
+// Cached 4-color rabbit sprite blitter (1=Ink, 2=Fur, 3=Blush, 4=Biscuit).
+void drawSetupQR();
+void drawHabitat(uint32_t now);
 void drawNavigation(uint32_t now);
 void render(){
-    display.clearBuffer(); display.setFont(u8g2_font_5x7_tr); uint32_t now=millis();
+    display.clearBuffer(); display.setFont(u8g2_font_6x10_tf); uint32_t now=millis();
     motionRig.tick(motionUiState(),motion.state(),now);
     if(nav.page==Page::Focus&&!work.focusDeadline&&!work.focusPaused)focusDialAnim.tick(nav.index<FOCUS_PRESET_COUNT?nav.index:FOCUS_DEFAULT_INDEX,now);
-    if(setupMode&&!apReady){display.drawStr(0,10,"wi-fi ap failed");display.drawStr(0,24,"retrying setup...");display.drawStr(0,38,"check serial log");}
+    if(setupMode&&!apReady){display.setColor(Pal::RedAlert);display.drawStr(6,24,"wi-fi ap failed");display.setColor(Pal::Ink);display.drawStr(6,44,"retrying setup...");display.setColor(Pal::Muted);display.drawStr(6,64,"check serial log");}
     else if(setupMode&&qrReady&&(manualSetupView?showQR:uint32_t(now-setupViewAt)%28000<20000)){drawSetupQR();}
-    else if(setupMode){display.drawStr(0,7,"join wi-fi");display.drawStr(0,17,apName.c_str());display.drawStr(0,28,"wi-fi password");display.drawStr(0,38,apPassword.c_str());display.drawStr(0,49,"open 192.168.4.1");display.drawStr(0,60,"web sahoor / 1209");}
+    else if(setupMode){
+        display.setColor(Pal::SoftCard);display.drawBox(0,0,160,17);
+        display.setColor(Pal::Line);display.drawHLine(0,17,160);
+        display.setColor(Pal::Carrot);display.drawStr(6,12,"join wi-fi");
+        display.setColor(Pal::Card);display.drawRBox(6,24,148,78,5);
+        display.setColor(Pal::Line);display.drawRFrame(6,24,148,78,5);
+        display.setColor(Pal::Muted);display.drawStr(12,38,"network:");
+        display.setColor(Pal::Ink);display.drawStr(12,50,apName.c_str());
+        display.setColor(Pal::Muted);display.drawStr(12,66,"password:");
+        display.setColor(Pal::Ink);display.drawStr(12,78,apPassword.c_str());
+        display.setColor(Pal::LeafDark);display.drawStr(12,96,"open 192.168.4.1");
+        display.setColor(Pal::Muted);display.drawStr(6,121,"web: sahoor / 1209");
+    }
     else if(nav.page!=Page::Home){drawNavigation(now);}
     else {drawHabitat(now);
         if(!work.focusDeadline&&feedbackText[0]&&uint32_t(now-feedbackAt)<1800){
-            if((feedbackEffect==Effect::Celebrate||feedbackEffect==Effect::FocusDone||feedbackEffect==Effect::Knock)&&uint32_t(now-feedbackAt)<650){unsigned dt=now-feedbackAt;int spread=4+int(uiEase(dt,500,12));for(int i=0;i<3;i++){int xx=64+(i-1)*spread*2,yy=12+int((dt/90+i*3)%7);display.drawHLine(xx-1,yy,3);display.drawVLine(xx,yy-1,3);}}display.setDrawColor(1);const int stripY=55+toastRisePx(uint32_t(now-feedbackAt));display.drawBox(0,stripY,128,9);display.setDrawColor(0);char label[26];snprintf(label,sizeof(label),"%.24s",feedbackText);display.drawStr(2,stripY+8,label);display.setDrawColor(1);unsigned w=uiEase(now-feedbackAt,kToastMs,128);display.drawHLine(0,stripY-1,w);}
-        if(button.pressing()){unsigned w=unsigned(button.holdElapsed(now)*128/GestureInput::HoldTime);display.drawHLine(0,8,w>128?128:w);}
+            if((feedbackEffect==Effect::Celebrate||feedbackEffect==Effect::FocusDone||feedbackEffect==Effect::Knock)&&uint32_t(now-feedbackAt)<650){
+                unsigned dt=now-feedbackAt;int spread=4+int(uiEase(dt,500,12));
+                for(int i=0;i<3;i++){
+                    display.setColor(i==1?Pal::Rose:Pal::SunGold);
+                    int xx=64+(i-1)*spread*2,yy=12+int((dt/90+i*3)%7);
+                    display.drawHLine(xx-1,yy,3);display.drawVLine(xx,yy-1,3);
+                }
+            }
+            const int stripY=55+toastRisePx(uint32_t(now-feedbackAt));
+            const uint8_t pillBg=feedbackEffect==Effect::Error?Pal::RedAlert:(feedbackEffect==Effect::Celebrate||feedbackEffect==Effect::FocusDone?Pal::LeafDark:Pal::Ink);
+            display.setColor(pillBg);display.drawBox(0,stripY,128,9);
+            display.setColor(Pal::Fur);char label[26];snprintf(label,sizeof(label),"%.24s",feedbackText);display.drawStr(2,stripY+8,label);
+            unsigned w=uiEase(now-feedbackAt,kToastMs,128);
+            display.setColor(Pal::SunGold);display.drawHLine(0,stripY-1,w);
+            display.resetPen();
+        }
+        if(button.pressing()){unsigned w=unsigned(button.holdElapsed(now)*128/GestureInput::HoldTime);display.setColor(Pal::Carrot);display.drawHLine(0,8,w>128?128:w);display.resetPen();}
     }
     flushDisplay();
 }
@@ -982,886 +696,7 @@ MenuCard card(Page page,unsigned i){
     default:break;
     }return c;
 }
-// Native OLED design system: 9px top strip, 45px content, 9px footer.
-// No oversized decorative icons. Selection is immediate; short underline grows on navigation.
-void smallIcon(unsigned k,int x,int y){
-    switch(k){
-    case 0:display.drawBox(x+1,y+2,3,3);display.drawBox(x+6,y+2,3,3);display.drawBox(x+1,y+5,8,2);display.drawHLine(x+2,y+7,6);display.drawHLine(x+3,y+8,4);display.drawHLine(x+4,y+9,2);break;
-    case 1:display.drawCircle(x+5,y+5,4);display.drawVLine(x+5,y+2,4);display.drawHLine(x+5,y+5,3);break;
-    case 2:case 3:display.drawFrame(x+1,y+1,9,9);for(int j=3;j<=7;j+=2){display.drawPixel(x+3,y+j);display.drawHLine(x+5,y+j,3);}break;
-    case 4:display.drawFrame(x+2,y+1,7,5);display.drawVLine(x+5,y+6,3);display.drawHLine(x+2,y+9,7);break;
-    case 5:display.drawTriangle(x,y+9,x+5,y+1,x+10,y+9);display.drawPixel(x+9,y+1);break;
-    case 6:display.drawRFrame(x+1,y+3,9,7,1);display.drawFrame(x+4,y+1,3,3);display.drawHLine(x+2,y+6,7);break;
-    case 7:display.drawFrame(x+1,y+4,9,6);display.drawHLine(x,y+3,11);display.drawVLine(x+5,y+6,4);break;
-    case 8:display.drawBox(x+1,y+7,2,3);display.drawBox(x+4,y+4,2,6);display.drawBox(x+7,y+1,2,9);break;
-    case 9:for(int i=0;i<3;i++){display.drawHLine(x,y+2+i*3,11);display.drawBox(x+2+i*2,y+1+i*3,2,3);}break;
-    case 10:display.drawLine(x,y+3,x+5,y);display.drawLine(x+5,y,x+10,y+3);display.drawLine(x+2,y+6,x+5,y+4);display.drawLine(x+5,y+4,x+8,y+6);display.drawPixel(x+5,y+9);break;
-    case 11:display.drawFrame(x,y+1,11,9);display.drawTriangle(x+4,y+3,x+4,y+8,x+8,y+5);break;
-    case 13:display.drawTriangle(x+1,y+9,x+3,y+3,x+8,y+6);display.drawLine(x+5,y+3,x+7,y);display.drawLine(x+6,y+4,x+10,y+2);break;
-    case 14:display.drawRFrame(x,y+3,11,7,2);display.drawHLine(x+2,y+6,4);display.drawVLine(x+4,y+4,5);display.drawPixel(x+8,y+5);display.drawPixel(x+9,y+7);break;
-    case 16:display.drawTriangle(x+1,y+5,x+5,y+1,x+5,y+9);display.drawRFrame(x+4,y+2,7,7,2);display.drawPixel(x+9,y+4);break;
-    case 17:display.drawBox(x+1,y+7,3,3);display.drawBox(x+7,y+6,3,3);display.drawVLine(x+3,y+2,6);display.drawVLine(x+9,y+1,6);display.drawLine(x+3,y+2,x+9,y+1);display.drawLine(x+3,y+3,x+9,y+2);break;
-    case 15:display.drawLine(x+5,y+1,x+2,y+3);display.drawLine(x+2,y+3,x+1,y+6);display.drawLine(x+1,y+6,x+4,y+9);display.drawLine(x+4,y+9,x+8,y+8);display.drawLine(x+8,y+8,x+5,y+6);display.drawLine(x+5,y+6,x+5,y+1);break;
-    default:display.drawCircle(x+5,y+5,4);display.drawStr(x+3,y+8,"?");break;
-    }
-}
-void fitText(int x,int y,int width,const char* text){
-    char b[64];snprintf(b,sizeof(b),"%s",text);unsigned n=strlen(b);
-    if(display.getStrWidth(b)>width){
-        while(n&&display.getStrWidth(b)+display.getStrWidth("~")>width)b[--n]=0;
-        if(n<sizeof(b)-1){b[n++]='~';b[n]=0;}
-    }display.drawStr(x,y,b);
-}
-void rightText(int x,int y,const char* str){display.drawStr(x-display.getStrWidth(str),y,str);}
-
-// Spring-smoothed 2D horizon lane reused in navigation footers.
-void drawMotionLane(int x,int y,int w,bool live,float angle,float enter,float exit,bool locked){
-    const uint32_t now=millis();
-    const int center=x+w/2,half=(w-8)/2,cy=y+3;
-    const bool flash=live&&motionRig.rippleActive(now,180);
-    if(flash){display.drawRBox(x+1,y,w-2,7,2);display.setDrawColor(0);}
-    display.drawHLine(x+4,cy,w-8);
-    display.drawVLine(center,y,7);
-    if(!live){display.drawFrame(center-1,y+1,3,5);display.setDrawColor(1);return;}
-    const int leftEnter=motionSliderX(-enter,center,half,30.0f);
-    const int rightEnter=motionSliderX(enter,center,half,30.0f);
-    const int leftExit=motionSliderX(-exit,center,half,30.0f);
-    const int rightExit=motionSliderX(exit,center,half,30.0f);
-    display.drawVLine(leftEnter,y+1,5);display.drawVLine(rightEnter,y+1,5);
-    display.drawPixel(leftExit,cy);display.drawPixel(rightExit,cy);
-    int mark=motionSliderX(motionRig.roll(),center,half,30.0f);
-    if(mark<x+3)mark=x+3;
-    if(mark>x+w-4)mark=x+w-4;
-    const MotionCore& mc=motion.state();
-    if(!locked&&fabsf(angle)>=enter){
-        int span=(mark<center?center-mark:mark-center)+1;
-        unsigned pct=motionHoldPercent(mc.stillFor(now),mc.settleWindow());
-        int fill=int(unsigned(span)*pct/100u);
-        if(fill>0)display.drawBox(mark<center?center-fill:center,cy-1,fill,3);
-    }
-    int dy=motionRig.pitch()>8.0f?-1:(motionRig.pitch()<-8.0f?1:0);
-    if(locked)display.drawFrame(mark-3,y,7,7);
-    else display.drawDisc(mark,cy+dy,2);
-    display.setDrawColor(1);
-}
-
-// Centred text must never run off the panel: truncate with the same marker as
-// fitText instead of letting long strings clip mid-word at the right edge.
-void centerLine(int y,const char* str){
-    char b[64];snprintf(b,sizeof(b),"%s",str);unsigned n=strlen(b);
-    if(display.getStrWidth(b)>124){
-        while(n&&display.getStrWidth(b)+display.getStrWidth("~")>124)b[--n]=0;
-        if(n<sizeof(b)-1){b[n++]='~';b[n]=0;}
-    }
-    int x=(128-display.getStrWidth(b))/2;display.drawStr(x<0?0:x,y,b);
-}
-// Teenage Engineering x Cozy halftone dithered progress capsule with playhead needle.
-void teMeter(int x,int y,int w,int h,unsigned value,unsigned total){
-    display.drawRFrame(x,y,w,h,2);
-    for(int yy=y+1;yy<y+h-1;++yy)
-        for(int xx=x+2;xx<x+w-2;++xx)
-            if(((xx+yy)%3)==0)display.drawPixel(xx,yy);
-    if(total&&value){
-        const unsigned clamped=value>total?total:value;
-        const int fill=int((uint64_t(w-2)*clamped)/total);
-        if(fill>0)display.drawBox(x+1,y+1,fill,h-2);
-        if(fill>1&&fill<w-2)display.drawVLine(x+fill,y,h);
-    }
-}
-void meter(int x,int y,int w,unsigned value,unsigned total){teMeter(x,y,w,5,value,total);}
-void selectedBox(int x,int y,int w,int h,bool on){if(on){display.drawRBox(x,y,w,h,2);display.setDrawColor(0);}else display.setDrawColor(1);}
-
-// Rounded tactile tile frame; 2x2 grids pass spring-gliding selector separately via tileCard().
-void tileCard(int x,int y,int w,int h,const char* name,const char* sub,unsigned icon,bool on,bool drawBg=true){
-    int dx=0,dy=0;
-    if(on&&motionUiState()==MotionInputState::Ready&&!motion.state().navigationAxisLocked()){
-        if(motionRig.roll()>5.0f)dx=1;
-        else if(motionRig.roll()<-5.0f)dx=-1;
-        if(motionRig.pitch()>6.0f)dy=-1;
-        else if(motionRig.pitch()<-6.0f)dy=1;
-    }
-    if(drawBg){
-        if(on){display.drawRBox(x,y,w,h,3);display.setDrawColor(0);}
-        else{display.drawRFrame(x,y,w,h,3);display.setDrawColor(1);}
-    }else{
-        if(!on)display.drawRFrame(x,y,w,h,3);
-        display.setDrawColor(on?0:1);
-    }
-    smallIcon(icon,x+3+dx,y+2+dy);
-    if(on){
-        unsigned width=uiEase(millis()-nav.changedAt,kSettleMs,10);
-        display.drawHLine(x+w-13,y+h-2,width);
-    }
-    display.setFont(u8g2_font_5x7_tr);
-    fitText(x+17+dx,y+9,w-19,name);
-    fitText(x+3,y+18,w-6,sub);
-    display.setDrawColor(1);
-}
-void tile(int x,int y,int w,int h,const char* name,const char* sub,unsigned icon,bool on){
-    tileCard(x,y,w,h,name,sub,icon,on,true);
-}
-void checkIcon(int x,int y,CheckState state,unsigned stage=6){
-    if(state==CheckState::OffDay){display.drawHLine(x+2,y+4,5);return;}
-    display.drawRFrame(x,y,9,9,2);
-    if(state!=CheckState::Done)return;
-    const int px[]={2,3,4,5,6,7},py[]={4,5,6,5,4,3};
-    for(unsigned i=0;i<stage&&i<6;i++)display.drawPixel(x+px[i],y+py[i]);
-}
-void thumbnail(Clip c,uint32_t now,int x,int y){
-    const AnimClip& a=clipData(c);const char* art=SPRITES[sampleClip(c,now%a.total).frame];
-    for(int yy=0;yy<20;yy++)for(int xx=0;xx<20;xx++){
-        unsigned ink=0;for(int dy=0;dy<2;dy++)for(int dx=0;dx<2;dx++)if(spriteLit(art,xx*2+dx,yy*2+dy))++ink;
-        if(ink>=2)display.drawPixel(x+xx,y+yy);
-    }
-}
-void drawChecklist(uint32_t now,unsigned count){
-    const bool habits=nav.page==Page::Habits;
-    const int sx=menuAnim.slideX();
-    if(!count){
-        thumbnail(Clip::Loaf,now,8+sx,19+menuAnim.hopY());
-        if(((now/420)%3)!=0)drawBurrowSparkle(30+sx,18);
-        display.drawStr(36+sx,25,habits?"no habits yet":"no tasks yet");
-        display.drawStr(36+sx,36,"all clear");
-        display.drawStr(36+sx,47,"add in web app");
-        return;
-    }
-    unsigned first=windowStart(nav.index,count),selected=listSlot(nav.page,nav.index);
-    bool clock=work.today(localDay());
-    unsigned total=0,done=0;
-    for(unsigned i=0;i<count;i++){unsigned slot=listSlot(nav.page,i);CheckState s=checklistState(work,habits,slot);if(s!=CheckState::OffDay)++total;if(s==CheckState::Done)++done;}
-    char n[24];snprintf(n,sizeof(n),"%u/%u done",done,total);
-    display.setDrawColor(0);display.drawBox(64,0,64,9);display.setDrawColor(1);rightText(126,7,n);
-
-    // Spring-gliding rounded selection pill across the 3 visible rows!
-    int pillY=menuAnim.y();
-    if(pillY<11)pillY=11;
-    if(pillY>33)pillY=33;
-    display.drawRBox(1,pillY,126,10,2);
-
-    for(unsigned i=first;i<count&&i<first+3;i++){
-        unsigned slot=listSlot(nav.page,i);bool on=i==nav.index;int y=11+int(i-first)*11;
-        const CheckState state=checklistState(work,habits,slot);
-        const bool fb=workFeedback.page==nav.page&&workFeedback.slot==slot&&now-workFeedback.at<480;
-        display.setDrawColor(on?0:1);
-        unsigned stage=state==CheckState::Done&&fb&&workFeedback.completed?uiEase(now-workFeedback.at,kCheckMs,6):6;
-        checkIcon(3+sx,y,state,stage);
-        if(fb&&workFeedback.completed){
-            display.setDrawColor(1);
-            drawBurrowSparkle(118,y+4);
-            display.setDrawColor(on?0:1);
-        }
-        const char* title=habits?work.habits[slot].title:work.tasks[slot].title;
-        if(habits&&state!=CheckState::OffDay&&work.habits[slot].kind!=0){
-            const Habit& h=work.habits[slot];snprintf(n,sizeof(n),"%lu/%lu",(unsigned long)h.progress,(unsigned long)h.target);
-            int nx=122-display.getStrWidth(n);
-            fitText(15+sx,y+8,nx-17,title);rightText(122,y+8,n);
-        }else{
-            fitText(15+sx,y+8,105,title);
-        }
-        display.setDrawColor(1);
-    }
-    if(count>3){
-        for(int py=12;py<=42;py+=3)display.drawPixel(126,py);
-        int thumbY=11+int(28.0f*(menuAnim.slot()/(count>1?float(count-1):1.0f))+0.5f);
-        if(thumbY<11)thumbY=11;
-        if(thumbY>39)thumbY=39;
-        display.drawRBox(125,thumbY,3,5,1);
-    }
-    const CheckState state=checklistState(work,habits,selected);
-    display.drawHLine(0,44,128);
-    if(!clock){display.drawStr(2,52,"waiting for clock");return;}
-    if(habits){
-        const Habit& h=work.habits[selected];
-        if(state==CheckState::OffDay){display.drawStr(2,52,"rest day - relax");return;}
-        unsigned pixels=meterPixels(50,h.progress,h.target);
-        if(workFeedback.page==nav.page&&workFeedback.slot==selected&&workFeedback.to==h.progress&&now-workFeedback.at<320)
-            pixels=uiTween(meterPixels(50,workFeedback.from,h.target),pixels,now-workFeedback.at,320);
-        teMeter(2,46,52,6,pixels,50);
-        if(h.streak>0){
-            snprintf(n,sizeof(n),"*%lud", (unsigned long)h.streak);
-            display.drawStr(57,52,n);
-        }
-        if(state==CheckState::Done)rightText(126,52,"done");
-        else rightText(126,52,h.kind==2?"2x +1m":h.kind==1?"2x +1":"2x done");
-    }else{
-        if(state==CheckState::Done){
-            drawBurrowHeart(3,46);
-            display.drawStr(13,52,"completed");
-        }else{
-            display.drawStr(2,52,"2x finish");
-            rightText(126,52,"fwd peek");
-        }
-    }
-}
-
-void plantIcon(int x,int y,unsigned stage,uint32_t now){
-    display.drawHLine(x-7,y+7,15);display.drawHLine(x-5,y+9,11);
-    if(!stage){display.drawPixel(x,y+4);return;}
-    int sway=int((now/450)%2)+motionRig.swayPx()/2;
-    display.drawVLine(x,y+2-stage*2,6+stage*2);
-    display.drawLine(x,y+1,x-3-sway,y-1);display.drawLine(x,y-2,x+4-sway,y-4);
-    if(stage>=3){display.drawTriangle(x-3,y+2,x+3,y+2,x,y+8);display.drawLine(x,y-4,x-4-sway,y-7);}
-}
-void drawGarden(uint32_t now){
-    uint32_t u=utcNow();char b[32];unsigned sel=nav.index<4?nav.index:0;
-    const int xs[]={2,33,64,96},ws[]={29,29,29,30};
-    int boxX=menuAnim.x();
-    if(boxX<2)boxX=2;
-    if(boxX>96)boxX=96;
-    display.drawRBox(boxX,12,ws[sel],26,3);
-    for(unsigned i=0;i<PLOTS;i++){
-        const Plot& p=adventure.plots[i];int x=xs[i];bool on=sel==i;
-        if(!on)display.drawRFrame(x,12,29,26,3);
-        display.setDrawColor(on?0:1);
-        unsigned stage=!p.deadline?0:u&&u>=p.deadline?3:u&&p.deadline-u<300?2:1;
-        plantIcon(x+14,24,stage,now);
-        if(stage==3&&((now/360+i)%2)==0)display.drawPixel(x+23,15);
-        display.setDrawColor(1);
-    }
-    if(sel!=3)display.drawRFrame(96,12,30,26,3);
-    display.setDrawColor(sel==3?0:1);
-    smallIcon(13,106,15+menuAnim.hopY());
-    snprintf(b,sizeof(b),"x%u",unsigned(adventure.carrots));
-    fitText(100,35,24,b);
-    display.setDrawColor(1);
-    if(sel==3)snprintf(b,sizeof(b),"%s",adventure.carrots?"2x feed bunny carrot":"Basket empty");
-    else{const Plot& p=adventure.plots[sel];if(!p.deadline)snprintf(b,sizeof(b),"2x plant (%u seeds)",unsigned(adventure.items[1]));else if(!u)snprintf(b,sizeof(b),"Syncing time");else if(u>=p.deadline)snprintf(b,sizeof(b),"2x harvest carrots!");else snprintf(b,sizeof(b),"%lu min | %s",(unsigned long)((p.deadline-u+59)/60),p.watered?"Watered":"2x water");}
-    centerLine(51,b);
-}
-void fishIcon(int x,int y,unsigned kind,bool flip=false){
-    int d=flip?-1:1;
-    display.drawRFrame(x-5-int(kind),y-3,11+2*int(kind),7,3);display.drawTriangle(x-d*5,y,x-d*9,y-4,x-d*9,y+4);display.drawPixel(x+d*3,y-1);
-    if(kind)display.drawPixel(x,y-1);
-}
-void drawLake(uint32_t now,bool tank){
-    char b[32];uint32_t u=utcNow();
-    const int waveShift=motionRig.skyDx()*2;
-    if(tank){
-        display.drawRFrame(2,11,124,43,4);
-        for(int x=6;x<120;x+=10)display.drawPixel(x,51);
-        for(unsigned i=0;i<FISH;i++){
-            int x=22+int(i)*41+waveShift,y=25+int((now/220+i*3)%5);
-            if(adventure.fish[i]){
-                fishIcon(x,y,i,(now/3200+i)%2);
-                int bx=x+6,by=14+int((now/180+i*5)%9);
-                display.drawPixel(bx,by);
-            }else display.drawStr(x-3,y+3,"-");
-            snprintf(b,sizeof(b),"x%u",unsigned(adventure.fish[i]));fitText(x-8,48,26,b);
-        }
-        return;
-    }
-    for(int x=1;x<126;x+=16)display.drawHLine(x+int((now/240)%4)+waveShift,37,10);
-    thumbnail(Clip::Loaf,now,5,13+menuAnim.hopY());
-    const int tipX=65+motionRig.swayPx(),tipY=16;
-    display.drawLine(25,29,tipX,tipY);
-    const bool ready=u&&adventure.fishingDeadline&&u>=adventure.fishingDeadline;
-    const int bobX=tipX+waveShift,bobY=33+int((now/(ready?110:350))%2);
-    display.drawLine(tipX,tipY,bobX,bobY);
-    display.drawRBox(bobX-2,bobY,5,4,1);
-    if(ready){
-        int rip=4+int((now/120)%5);
-        display.drawCircle(bobX,bobY+2,rip);
-        display.drawRBox(74,15,48,11,2);display.setDrawColor(0);
-        display.drawStr(78,23,"bite");display.setDrawColor(1);
-    }else if(adventure.fishingDeadline){
-        snprintf(b,sizeof(b),"%lu s",(unsigned long)(u&&adventure.fishingDeadline>u?adventure.fishingDeadline-u:0));
-        display.drawRFrame(76,15,44,11,2);
-        display.drawStr(81,23,u?b:"sync");
-    }
-    centerLine(51,ready?"2x reel it in!":adventure.fishingDeadline?"Shh... waiting":"2x cast your line");
-}
-void drawMemory(uint32_t now){
-    const unsigned phase=adventure.gamePhase;char b[32];
-    if(phase==1||phase==2){
-        display.drawStr(3,18,phase==1?"memorize clovers":"repeat pattern");
-        if(phase==2&&nav.index<3){
-            int gx=menuAnim.x();
-            if(gx<8)gx=8;
-            if(gx>92)gx=92;
-            display.drawRBox(gx,22,32,19,3);
-        }
-        for(unsigned i=0;i<3;i++){
-            int x=14+int(i)*39;bool on=phase==2&&nav.index==i;
-            if(!on)display.drawRFrame(x-4,22,32,19,3);
-            display.setDrawColor(on?0:1);
-            smallIcon(phase==1?(adventure.symbol(i)==0?0:adventure.symbol(i)==1?13:16):(i==0?0:i==1?13:16),x+6,26+(on?menuAnim.hopY():0));
-            display.setDrawColor(1);
-        }
-        if(phase==1)centerLine(51,"Fwd or 2x when ready");
-        else{snprintf(b,sizeof(b),"step %u/3 %s",unsigned(adventure.gameIndex)+1,nav.index==3?"[Reset]":"2x pick");centerLine(51,b);}
-        return;
-    }
-    thumbnail(phase==3?Clip::Happy:phase==4?Clip::Curious:Clip::Idle,now,6,18+menuAnim.hopY());
-    if(phase==3&&((now/300)%2)==0)drawBurrowSparkle(28,16);
-    display.drawStr(34,24,phase==3?"pattern clear":phase==4?"almost - retry?":"clover memory");
-    snprintf(b,sizeof(b),"wins %u/3",unsigned(adventure.gameDay==work.day?adventure.gameWins:0));fitText(34,35,92,b);
-    display.drawStr(34,47,"2x or Fwd to play");
-}
-
-// Flagship Today Hub: Cozy reactive bunny + TE halftone day gauge + 4-tab Accordion Dock!
-void drawTodayOverview(uint32_t now){
-    const unsigned tCount=todayTaskCount(),tDone=todayTaskDone();
-    const unsigned hCount=todayHabitCount(),hDone=todayHabitDone();
-    const unsigned total=tCount+hCount,done=tDone+hDone;
-    const unsigned pct=total?(done>=total?100u:(done*100u)/total):100u;
-    const unsigned sel=nav.index<4?nav.index:0;
-    const int sx=menuAnim.slideX();
-
-    // Top-right header badge shows live task+habit completion.
-    char hdr[20];
-    if(total)snprintf(hdr,sizeof(hdr),"%u/%u done",done,total);
-    else snprintf(hdr,sizeof(hdr),"free day");
-    display.setDrawColor(0);display.drawBox(68,0,60,9);display.setDrawColor(1);
-    rightText(126,7,hdr);
-
-    // Upper-Left (x=2..21, y=12..31): Reactive 20x20 Rabbit Companion!
-    Clip moodClip=Clip::Idle;
-    if(work.focusDeadline)moodClip=Clip::Read;
-    else if(work.focusPaused||reminderId>=0)moodClip=Clip::Listen;
-    else if(total&&done>=total)moodClip=Clip::Happy;
-    else if(sel==0)moodClip=Clip::Read;
-    else if(sel==3)moodClip=Clip::HappySway;
-    thumbnail(moodClip,now,2+sx,13+menuAnim.hopY());
-    if(total&&done>=total&&((now/360)%3)!=0)drawBurrowHeart(18,11);
-
-    // Upper-Right Row 1 (x=26..126, y=12..18): TE Halftone Progress Capsule + %
-    teMeter(26,12,74,6,done,total?total:1);
-    char pStr[8];snprintf(pStr,sizeof(pStr),"%u%%",pct);
-    rightText(126,17,pStr);
-
-    // Upper-Right Row 2 (y=26): Context-aware next action or active timer.
-    char line[32];
-    if(reminderId>=0&&!work.focusDeadline){
-        snprintf(line,sizeof(line),"! %.20s",reminderText);
-    }else if(work.focusDeadline){
-        uint32_t u=utcNow(),rem=u&&work.focusDeadline>u?work.focusDeadline-u:0;
-        snprintf(line,sizeof(line),"Focus %lu:%02lu left",(unsigned long)(rem/60),(unsigned long)(rem%60));
-    }else if(work.focusPaused){
-        snprintf(line,sizeof(line),"Paused (%lum left)",(unsigned long)((work.focusPaused+59)/60));
-    }else{
-        bool found=false;
-        for(unsigned i=0;i<WORK_SLOTS;i++)if(work.tasks[i].title[0]&&!work.tasks[i].done){
-            snprintf(line,sizeof(line),"Next: %.18s",work.tasks[i].title);found=true;break;
-        }
-        if(!found)for(unsigned i=0;i<WORK_SLOTS;i++)if(work.habits[i].title[0]&&scheduled(work.habits[i],work.day)&&work.habits[i].progress<work.habits[i].target){
-            snprintf(line,sizeof(line),"> %.16s",work.habits[i].title);found=true;break;
-        }
-        if(!found)snprintf(line,sizeof(line),total?"all done - proud bunny":"cozy clear schedule");
-    }
-    fitText(26,26,100,line);
-
-    // Upper-Right Row 3 (y=35): Live telemetry preview for the highlighted dock tab!
-    if(sel==0)snprintf(line,sizeof(line),work.focusPaused?"resume reading":work.focusDeadline?"reading active":"read together (25m)");
-    else if(sel==1)snprintf(line,sizeof(line),"habits %u/%u",hDone,hCount);
-    else if(sel==2)snprintf(line,sizeof(line),"tasks %u/%u",tDone,tCount);
-    else if(work.questClaimed)snprintf(line,sizeof(line),"week %u/5 (+100c)",unsigned(work.weeklyDays));
-    else snprintf(line,sizeof(line),"quest %u/%u (+40c)",work.done(),work.due());
-    fitText(26,35,100,line);
-
-    // Lower Strip (y=38..53): 4-Tab Expanding Teenage Engineering x Cozy Accordion Dock!
-    int dx[4],dw[4];
-    teAccordionDock4(menuAnim.slot(),dx,dw);
-    const char* tabNames[]={"Focus","Habits","Tasks","Quests"};
-    const unsigned tabIcons[]={1,2,3,4};
-    for(unsigned i=0;i<4;i++){
-        const bool on=(i==sel);
-        if(on){display.drawRBox(dx[i],38,dw[i],15,3);display.setDrawColor(0);}
-        else{display.drawRFrame(dx[i],38,dw[i],15,3);display.setDrawColor(1);}
-        const int iconX=dw[i]>=38?dx[i]+3:dx[i]+(dw[i]-11)/2;
-        smallIcon(tabIcons[i],iconX,40);
-        if(dw[i]>=42)fitText(dx[i]+16,48,dw[i]-18,tabNames[i]);
-        // Completion pip on Habits/Tasks/Quests tabs when ready!
-        if(!on){
-            const bool badge=(i==1&&hCount&&hDone==hCount)||(i==2&&tCount&&tDone==tCount)||(i==3&&!work.questClaimed&&work.due()&&work.done()==work.due());
-            if(badge)display.drawDisc(dx[i]+dw[i]-4,41,1);
-        }
-        display.setDrawColor(1);
-    }
-}
-
-void menuTargetXY(Page page,unsigned idx,unsigned count,int& tx,int& ty){
-    tx=0;ty=11;
-    if(page==Page::Root||page==Page::Care){
-        tx=(idx%2)*65;ty=11+int(idx/2)*22;
-    }else if(page==Page::Confirm){
-        tx=(idx%2)*65;ty=34;
-    }else if(page==Page::Garden){
-        const int gxs[]={2,33,64,96};
-        tx=gxs[idx<4?idx:0];ty=12;
-    }else if(page==Page::Games){
-        tx=10+int(idx<3?idx:0)*39;ty=22;
-    }else if(page==Page::Reminder){
-        tx=0;ty=22+int(idx)*11;
-    }else if(page==Page::Habits||page==Page::Tasks){
-        unsigned first=windowStart(idx,count);
-        tx=0;ty=11+int(idx-first)*11;
-    }else if(page==Page::Haptics||page==Page::Sound||page==Page::RabbitGroup||page==Page::WorldGroup||page==Page::DeviceGroup||page==Page::Workshop||page==Page::LakeGroup){
-        tx=0;ty=11+int(idx)*11;
-    }else{
-        unsigned first=windowStart(idx,count);
-        tx=0;ty=11+int(idx-first)*11;
-    }
-}
-
-void drawNavigation(uint32_t now){
-    unsigned count=menuCount(nav.page);if(nav.index>=count)nav.index=0;
-    shownRevision=work.revision;shownPage=nav.page;shownIndex=nav.index;
-    int targetX=0,targetY=11;
-    menuTargetXY(nav.page,nav.index,count,targetX,targetY);
-    menuAnim.tick(uint8_t(nav.page),nav.index,targetX,targetY,now);
-    const int sx=menuAnim.slideX();
-
-    display.setFont(u8g2_font_5x7_tr);display.drawStr(2+sx/2,7,pageName(nav.page));
-    char n[32];snprintf(n,sizeof(n),"%u/%u",count?unsigned(nav.index)+1:0,count);rightText(126,7,n);
-    display.drawHLine(0,9,128);
-    if(nav.page==Page::Root){
-        display.drawPixel(64,21);display.drawPixel(64,43);
-        display.drawRBox(menuAnim.x(),menuAnim.y(),63,21,3);
-        snprintf(n,sizeof(n),"%u/%u today",todayWorkDone(),todayWorkTotal());
-        tileCard(0,11,63,21,"today",n,2,nav.index==0,false);
-        tileCard(65,11,63,21,"buddy",activityName(life.activity()),0,nav.index==1,false);
-        tileCard(0,33,63,21,"explore",adventure.ready(utcNow())?"loot ready":adventure.active()?"away":"world & pond",5,nav.index==2,false);
-        tileCard(65,33,63,21,"device",motionUiState()==MotionInputState::Ready?"tilt ready":"settings",9,nav.index==3,false);
-    }else if(nav.page==Page::TodayGroup){
-        drawTodayOverview(now);
-    }else if(nav.page==Page::Habits||nav.page==Page::Tasks){
-        drawChecklist(now,count);
-    }else if(nav.page==Page::Garden){drawGarden(now);
-    }else if(nav.page==Page::Fishing||nav.page==Page::Aquarium){drawLake(now,nav.page==Page::Aquarium);
-    }else if(nav.page==Page::Games){drawMemory(now);
-    }else if(nav.page==Page::Reminder){
-        drawBurrowSparkle(6,15);
-        fitText(13,18,113,reminderText);
-        int py=menuAnim.y();if(py<22)py=22;if(py>44)py=44;
-        display.drawRBox(0,py,128,10,2);
-        const char* names[]={"Open checklist","Snooze 10 min","Dismiss"};
-        for(unsigned i=0;i<3;i++){
-            int y=22+int(i)*11;bool on=nav.index==i;
-            if(!on)display.drawRFrame(0,y,128,10,2);
-            display.setDrawColor(on?0:1);
-            display.drawStr(5+sx,y+8,names[i]);
-            if(on)rightText(124,y+8,"2x");
-            display.setDrawColor(1);
-        }
-    }else if(nav.page==Page::Haptics){
-        int py=menuAnim.y();if(py<11)py=11;if(py>44)py=44;
-        display.drawRBox(0,py,128,10,2);
-        for(unsigned i=0;i<4;i++){
-            MenuCard c=card(nav.page,i);int y=11+int(i)*11;bool on=nav.index==i;
-            display.setDrawColor(on?0:1);
-            fitText(4+sx,y+8,58,c.title);
-            if(i==1){
-                const unsigned bars=hapticSettings.intensity/25;
-                for(unsigned b=0;b<4;b++){
-                    int bx=80+int(b)*5;
-                    if(b<bars)display.drawBox(bx,y+3,3,5);
-                    else display.drawHLine(bx,y+7,3);
-                }
-            }
-            char v[20];
-            if(i==0)snprintf(v,sizeof(v),"%s",hapticSettings.enabled?"ON":"OFF");
-            else if(i==1)snprintf(v,sizeof(v),"%u%%",unsigned(hapticSettings.intensity));
-            else if(i==2)snprintf(v,sizeof(v),"%s",hapticSettings.profile==0?"soft":hapticSettings.profile==1?"bal":"expr");
-            else snprintf(v,sizeof(v),"2x knock");
-            rightText(125,y+8,v);
-            display.setDrawColor(1);
-        }
-    }else if(nav.page==Page::Sound){
-        // Cozy-TE 8-Bit Chiptune Synth Deck: left rows (0..98) + dancing bunny & notes (101..127)!
-        display.setDrawColor(0);display.drawBox(76,0,52,9);display.setDrawColor(1);
-        rightText(126,7,"gpio 5");
-
-        int py=menuAnim.y();if(py<11)py=11;if(py>44)py=44;
-        display.drawRBox(0,py,99,10,2);
-        for(unsigned i=0;i<4;i++){
-            MenuCard c=card(nav.page,i);int y=11+int(i)*11;bool on=nav.index==i;
-            display.setDrawColor(on?0:1);
-            fitText(4+sx,y+8,48,c.title);
-            if(i==1){
-                const unsigned bars=soundSettings.volume/25;
-                for(unsigned b=0;b<4;b++){
-                    int bx=52+int(b)*4,bh=2+int(b);
-                    if(b<bars)display.drawBox(bx,y+8-bh,3,bh);
-                    else display.drawPixel(bx+1,y+7);
-                }
-            }
-            char v[16];
-            if(i==0)snprintf(v,sizeof(v),"%s",soundSettings.enabled?"ON":"mute");
-            else if(i==1)snprintf(v,sizeof(v),"%u%%",unsigned(soundSettings.volume));
-            else if(i==2)snprintf(v,sizeof(v),"%s",soundVoiceName(soundSettings.voice));
-            else snprintf(v,sizeof(v),"2x play");
-            rightText(96,y+8,v);
-            display.setDrawColor(1);
-        }
-        display.drawRFrame(101,11,27,42,3);
-        thumbnail(soundSettings.enabled?Clip::Dance:Clip::Sleep,now,104,20+menuAnim.hopY());
-        if(soundSettings.enabled)smallIcon(17,109,12+int((now/260)%2));
-    }else if(nav.page==Page::Motion){
-        const MotionInputState st=motionUiState();
-        const MotionCore& mc=motion.state();
-        const bool sensed=motion.available()&&motionSettings.enabled&&mc.baselineArmed();
-        const bool rollHot=sensed&&fabsf(mc.rollAngle())>=mc.enterThreshold();
-        const bool pitchHot=sensed&&fabsf(mc.pitchAngle())>=mc.enterThreshold();
-
-        // Top-right header badge shows active response profile or state.
-        display.setDrawColor(0);display.drawBox(56,0,72,9);display.setDrawColor(1);
-        rightText(126,7,st==MotionInputState::Ready?motionSensitivityName(motionSettings.sensitivity):motionStateLabel(st));
-
-        // Left pane (x=2..44, y=11..53): 43x43 2D Gimbal Scope.
-        const int sx=2,sy=11,sw=43,sh=43,cx=23,cy=32;
-        display.drawRFrame(sx,sy,sw,sh,6);
-        display.drawVLine(cx,sy,2);display.drawVLine(cx,sy+sh-2,2);
-        display.drawHLine(sx,cy,2);display.drawHLine(sx+sw-2,cy,2);
-
-        if(motion.available()&&motionSettings.enabled){
-            const int enterR=motionRadiusPx(motionRig.enterDegVis(),16,28.0f);
-            const int exitR=motionRadiusPx(motionRig.exitDegVis(),16,28.0f);
-            display.drawCircle(cx,cy,enterR);
-            display.drawPixel(cx-exitR,cy-exitR);display.drawPixel(cx+exitR,cy-exitR);
-            display.drawPixel(cx-exitR,cy+exitR);display.drawPixel(cx+exitR,cy+exitR);
-            display.drawPixel(cx,cy);
-        }
-        if(st==MotionInputState::Absent||st==MotionInputState::Off){
-            display.drawCircle(cx,cy,4);
-            display.drawLine(cx-5,cy-5,cx+5,cy+5);
-        }else if(st==MotionInputState::Arming){
-            const unsigned ap=mc.baselineNeed()?motionHoldPercent(mc.baselineProgress(),mc.baselineNeed()):0u;
-            const int calR=3+int((100u-ap)*12u/100u);
-            display.drawCircle(cx,cy,calR);
-        }else{
-            const MotionDominantDir dom=motionDominantDir(mc.rollAngle(),mc.pitchAngle(),mc.enterThreshold()*0.65f);
-            if(dom==MotionDominantDir::Left){display.drawLine(sx+2,cy,sx+4,cy-2);display.drawLine(sx+2,cy,sx+4,cy+2);}
-            else if(dom==MotionDominantDir::Right){display.drawLine(sx+sw-3,cy,sx+sw-5,cy-2);display.drawLine(sx+sw-3,cy,sx+sw-5,cy+2);}
-            else if(dom==MotionDominantDir::Back){display.drawLine(cx,sy+2,cx-2,sy+4);display.drawLine(cx,sy+2,cx+2,sy+4);}
-            else if(dom==MotionDominantDir::Forward){display.drawLine(cx,sy+sh-3,cx-2,sy+sh-5);display.drawLine(cx,sy+sh-3,cx+2,sy+sh-5);}
-
-            if(motionRig.rippleActive(now,460))
-                display.drawCircle(cx,cy,motionRig.rippleRadius(now,17,460));
-            for(unsigned k=3;k>=1;--k){
-                int tx=cx,ty=cy;
-                motionOrbXY(motionRig.trailRoll(k),motionRig.trailPitch(k),cx,cy,15,28.0f,tx,ty);
-                display.drawPixel(tx,ty);
-            }
-            int ox=cx,oy=cy;
-            motionOrbXY(motionRig.roll(),motionRig.pitch(),cx,cy,15,28.0f,ox,oy);
-            if(mc.navigationAxisLocked()){
-                display.drawPixel((cx+ox)/2,(cy+oy)/2);
-                display.drawFrame(ox-3,oy-3,7,7);display.drawPixel(ox,oy);
-            }else{
-                display.drawDisc(ox,oy,2);
-                if(rollHot||pitchHot)display.drawCircle(ox,oy,4);
-            }
-        }
-
-        // Vertical dwell / re-arm / calibration rail (x=46..48, y=12..52).
-        unsigned pct=0;
-        if(motionRig.rippleActive(now,220))pct=100;
-        else if(st==MotionInputState::Arming&&mc.baselineNeed())
-            pct=motionHoldPercent(mc.baselineProgress(),mc.baselineNeed());
-        else if(mc.navigationAxisLocked())
-            pct=motionHoldPercent(mc.neutralFor(now),mc.neutralRearmWindow());
-        else if(rollHot||pitchHot)
-            pct=motionHoldPercent(mc.stillFor(now),mc.settleWindow());
-        display.drawFrame(46,12,3,41);
-        if(pct){int fh=int(39u*pct/100u);if(fh>0)display.drawBox(47,52-fh,1,fh);}
-
-        // Right pane Row 1 (y=11..21): inverted event/auto-level pill or live coach.
-        if(motionRig.bannerActive(now,850)){
-            unsigned bw=uiEase(motionRig.bannerElapsed(now),140,77);
-            display.drawRBox(51,11,bw<18?18:bw,10,2);
-            display.setDrawColor(0);
-            fitText(54,19,71,motionEventBanner(motionRig.lastEvent()));
-            display.setDrawColor(1);
-        }else if(motionRig.autoLevelBannerActive(now,750)){
-            unsigned bw=uiEase(motionRig.autoLevelElapsed(now),140,77);
-            display.drawRBox(51,11,bw<18?18:bw,10,2);
-            display.setDrawColor(0);
-            fitText(54,19,71,"+ levelled");
-            display.setDrawColor(1);
-        }else{
-            char coach[24];
-            if(st==MotionInputState::Absent)snprintf(coach,sizeof(coach),"No MPU6050");
-            else if(st==MotionInputState::Off)snprintf(coach,sizeof(coach),"Input is off");
-            else if(st==MotionInputState::Arming)motionProgressLabel(st,mc.baselineProgress(),mc.baselineNeed(),coach,sizeof(coach));
-            else if(st==MotionInputState::Gated)snprintf(coach,sizeof(coach),"focus paused");
-            else if(mc.isFlipped())snprintf(coach,sizeof(coach),"face-down");
-            else if(mc.navigationAxisLocked())snprintf(coach,sizeof(coach),"centre pose");
-            else if(rollHot||pitchHot)snprintf(coach,sizeof(coach),"hold steady");
-            else snprintf(coach,sizeof(coach),"lean or tap");
-            fitText(51,19,76,coach);
-        }
-
-        // Right pane Row 2 (y=22..32): live bounded angles & physical pose tag.
-        display.drawHLine(51,22,76);
-        if(sensed){
-            int rDeg=int(mc.rollAngle()),pDeg=int(mc.pitchAngle());
-            if(rDeg<-99)rDeg=-99;
-            if(rDeg>99)rDeg=99;
-            if(pDeg<-99)pDeg=-99;
-            if(pDeg>99)pDeg=99;
-            char ang[16];snprintf(ang,sizeof(ang),"R%+d P%+d",rDeg,pDeg);
-            display.drawStr(51,31,ang);
-            const char* poseTag=mc.isFlipped()?"FLP":mc.isLifted()?"HND":mc.navigationAxisLocked()?"LCK":"";
-            if(poseTag[0])rightText(127,31,poseTag);
-        }else if(st==MotionInputState::Arming){
-            fitText(51,31,76,"rest on desk");
-        }else{
-            fitText(51,31,76,st==MotionInputState::Absent?"check wiring":"2x pwr to arm");
-        }
-
-        // Right pane Row 3 (y=34..53): 3 tactile segment cards (PWR, FEEL, ZERO).
-        const int cxs[]={50,75,102},cws[]={24,26,26};
-        const char* labels[]={"PWR","FEEL","ZERO"};
-        for(unsigned i=0;i<3;i++){
-            const int bx=cxs[i],bw=cws[i];const bool sel=nav.index==i;
-            selectedBox(bx,34,bw,19,sel);
-            if(!sel)display.drawRFrame(bx,34,bw,19,2);
-            display.drawStr(bx+2,42,labels[i]);
-            if(i==0){
-                display.drawStr(bx+2,51,motionSettings.enabled?"ON":"OFF");
-                if(motionSettings.enabled)display.drawDisc(bx+bw-4,48,1);
-            }else if(i==1){
-                const unsigned lvl=motionSettings.sensitivity<=2?motionSettings.sensitivity:1;
-                for(unsigned b=0;b<3;b++){
-                    int bh=2+int(b)*2;
-                    if(b<=lvl)display.drawBox(bx+3+int(b)*4,51-bh,3,bh);
-                    else display.drawHLine(bx+3+int(b)*4,50,3);
-                }
-                display.drawStr(bx+17,51,lvl==0?"G":lvl==2?"Q":"B");
-            }else{
-                display.drawCircle(bx+6,48,2);
-                display.drawVLine(bx+6,45,7);display.drawHLine(bx+3,48,7);
-                display.drawStr(bx+12,51,"2x");
-            }
-            display.setDrawColor(1);
-        }
-    }else if(nav.page==Page::Care){
-        display.drawRBox(menuAnim.x(),menuAnim.y(),63,21,3);
-        drawBurrowHeart(61,29+menuAnim.hopY());
-        const char* names[]={"Feed","Pet","Play","Rest"};const char* subs[]={"Yummy","Cuddle","Binky","Nap"};unsigned icons[]={13,0,14,15};
-        for(unsigned i=0;i<4;i++)tileCard((i%2)*65,11+(i/2)*22,63,21,names[i],subs[i],icons[i],nav.index==i,false);
-    }else if(nav.page==Page::RabbitGroup||nav.page==Page::WorldGroup||nav.page==Page::DeviceGroup||nav.page==Page::Workshop||nav.page==Page::LakeGroup){
-        // Split Cozy-TE Submenu: Spring-gliding list on left (0..98) + live diorama preview card on right (101..127)!
-        int py=menuAnim.y();if(py<11)py=11;if(py>44)py=44;
-        display.drawRBox(0,py,99,10,2);
-        for(unsigned i=0;i<count;i++){
-            MenuCard c=card(nav.page,i);int y=11+int(i)*11;bool on=i==nav.index;
-            display.setDrawColor(on?0:1);
-            smallIcon(c.icon,2+sx,y);
-            fitText(15+sx,y+8,76,c.title);
-            if(on){
-                unsigned d=uiEase(now-nav.changedAt,140,3);
-                display.drawLine(92-d,y+3,95-d,y+5);display.drawLine(95-d,y+5,92-d,y+7);
-            }
-            display.setDrawColor(1);
-        }
-        display.drawRFrame(101,11,27,42,3);
-        Clip subClip=Clip::Idle;
-        if(nav.page==Page::RabbitGroup)subClip=nav.index==0?Clip::Happy:(nav.index==1?Clip::Idle:Clip::Dance);
-        else if(nav.page==Page::WorldGroup||nav.page==Page::LakeGroup)subClip=nav.index==1?Clip::Garden:Clip::Sniff;
-        else if(nav.page==Page::Workshop)subClip=Clip::Curious;
-        else subClip=Clip::Ear;
-        thumbnail(subClip,now,104,15+menuAnim.hopY());
-        if(((now/400)%3)==0)display.drawPixel(122,15);
-        snprintf(n,sizeof(n),"0%u",unsigned(nav.index)+1);
-        display.drawStr(109,49,n);
-    }else if(nav.page==Page::Stats){
-        // Cozy Rabbit Companion Telemetry Card: animated bunny + personality + 4 halftone meters!
-        display.setDrawColor(0);display.drawBox(48,0,80,9);display.setDrawColor(1);
-        snprintf(n,sizeof(n),"%s * %luXP",growthStage(pet),(unsigned long)pet.xp);
-        rightText(126,7,n);
-
-        display.drawRFrame(1,11,28,42,3);
-        Clip stClip=pet.happiness>=75?Clip::Happy:(pet.energy<=30?Clip::Drowse:Clip::Idle);
-        thumbnail(stClip,now,5,14+menuAnim.hopY());
-        if(pet.bond>=60)drawBurrowHeart(11,38);
-        else display.drawStr(7,47,moodName(pet.mood()));
-
-        const char* labels[]={"HP","EN","FD","BD"};
-        unsigned v[]={pet.happiness,pet.energy,pet.fullness,pet.bond};
-        for(unsigned i=0;i<4;i++){
-            int y=12+int(i)*10;
-            display.drawStr(32,y+7,labels[i]);
-            unsigned animVal=uiEase(now-nav.changedAt,280,v[i]);
-            teMeter(46,y+1,60,6,animVal,100);
-            snprintf(n,sizeof(n),"%u",v[i]);
-            rightText(126,y+7,n);
-        }
-    }else if(nav.page==Page::Focus&&(work.focusDeadline||work.focusPaused)){
-        uint32_t u=utcNow(),r=work.focusPaused?work.focusPaused:u&&work.focusDeadline>u?work.focusDeadline-u:0;
-        snprintf(n,sizeof(n),"%02lu:%02lu",(unsigned long)(r/60),(unsigned long)(r%60));
-        display.setFont(u8g2_font_10x20_tr);
-        display.drawStr(3,26,u||work.focusPaused?n:"--:--");
-        display.setFont(u8g2_font_5x7_tr);
-        display.drawStr(3,36,work.focusPaused?"taking a breather":"reading together");
-        uint32_t total=work.focusMinutes*60;
-        display.drawRFrame(3,39,68,5,1);
-        if(total&&total>r){
-            int fw=int(uint64_t(66)*(total-r)/total);
-            if(fw>0)display.drawBox(4,40,fw,3);
-        }
-        // Cozy 20x20 rabbit thumbnail + rounded tactile Pause/Resume & Cancel pills.
-        thumbnail(work.focusPaused?Clip::Listen:Clip::Read,now,89,11);
-        for(unsigned b=0;b<2;b++){
-            const int by=34+int(b)*10;
-            const bool sel=nav.index==b;
-            if(sel){display.drawRBox(75,by,52,9,2);display.setDrawColor(0);}
-            else display.drawRFrame(75,by,52,9,2);
-            display.drawStr(80,by+7,b==0?(work.focusDeadline?"pause":"resume"):"cancel");
-            display.setDrawColor(1);
-        }
-    }else if(nav.page==Page::Focus&&!work.focusDeadline&&!work.focusPaused){
-        // Cozy rabbit-first Focus Dial: 10 quick presets, full-size reading bunny,
-        // crisp U8g2 numerals, and spring-gliding pill slider.
-        const unsigned idx=nav.index<FOCUS_PRESET_COUNT?nav.index:FOCUS_DEFAULT_INDEX;
-        const unsigned minutes=focusMinutesForIndex(idx);
-        const uint32_t u=utcNow();
-
-        // Replace top strip with warm preset label + finish clock ("Ends HH:MM").
-        display.setDrawColor(0);display.drawBox(0,0,128,9);display.setDrawColor(1);
-        display.drawStr(2,7,focusCozyLabel(idx));
-        if(u&&pet.zoneSet){
-            unsigned endMin=unsigned((int64_t(u)/60+pet.utcOffset+int64_t(minutes)+1440)%1440);
-            snprintf(n,sizeof(n),"ends %02u:%02u",endMin/60,endMin%60);
-            rightText(126,7,n);
-        }else{
-            snprintf(n,sizeof(n),"%u/%u",idx+1,unsigned(FOCUS_PRESET_COUNT));
-            rightText(126,7,n);
-        }
-
-        // Right Stage (x=86..125): Full-size 40x40 Reading Rabbit + hop reaction!
-        const AnimClip& rc=clipData(Clip::Read);
-        const MotionSample rs=sampleClip(Clip::Read,now%rc.total);
-        drawSprite(rs.frame,86,13+focusDialAnim.bunnyLiftPx(),false);
-        if(minutes>=25&&((now/420)%3)!=0)drawBurrowHeart(88,14);
-        else if(((now/420)%3)==0)drawBurrowSparkle(89,16);
-
-        // Left Stage (x=0..83): Big crisp numerals + "min" + directional chevrons.
-        char duration[12];snprintf(duration,sizeof(duration),"%u",minutes);
-        display.setFont(u8g2_font_10x20_tr);
-        const int dw=display.getStrWidth(duration);
-        display.setFont(u8g2_font_5x7_tr);
-        const int mw=display.getStrWidth("min");
-        const int blockW=dw+3+mw;
-        int numX=10+(66-blockW)/2+focusDialAnim.digitShiftX();
-        if(numX<9)numX=9;
-
-        if(idx>0){
-            const bool leaningL=motionUiState()==MotionInputState::Ready&&motion.state().rollAngle()<=-motion.state().enterThreshold()*0.7f;
-            if(leaningL){display.drawRBox(0,23,8,11,2);display.setDrawColor(0);}
-            display.drawStr(2,31,"<");display.setDrawColor(1);
-        }
-        if(idx+1<FOCUS_PRESET_COUNT){
-            const bool leaningR=motionUiState()==MotionInputState::Ready&&motion.state().rollAngle()>=motion.state().enterThreshold()*0.7f;
-            if(leaningR){display.drawRBox(76,23,8,11,2);display.setDrawColor(0);}
-            display.drawStr(78,31,">");display.setDrawColor(1);
-        }
-
-        display.setFont(u8g2_font_10x20_tr);
-        display.drawStr(numX,41,duration);
-        display.setFont(u8g2_font_5x7_tr);
-        display.drawStr(numX+dw+3,39,"min");
-
-        // 10-Stop Cozy Tactile Pill Track (x=5..81, y=46..52).
-        for(unsigned i=0;i<FOCUS_PRESET_COUNT;i++){
-            const int sx=7+int(i)*8;
-            if(i==0||i==4||i==7||i==9)display.drawVLine(sx,48,3);
-            else display.drawPixel(sx,49);
-        }
-        int knobX=7+int(focusDialAnim.slotPos()*8.0f+0.5f);
-        if(knobX<6)knobX=6;
-        if(knobX>80)knobX=80;
-        display.drawRBox(knobX-3,46,7,6,2);
-    }else if(nav.page==Page::Studio){
-        // Live TE x Cozy Animation Reel Deck: browse all 50 clips with a live 40x40 rabbit stage!
-        const Clip selClip=Clip(nav.index<uint8_t(Clip::Count)?nav.index:0);
-        const AnimClip& ac=clipData(selClip);
-        const MotionSample ms=sampleClip(selClip,now%ac.total);
-        display.drawRFrame(84,11,43,42,4);
-        drawSprite(ms.frame,85,12+(ms.lift<0?ms.lift/2:0),false);
-
-        unsigned first=windowStart(nav.index,count);
-        for(unsigned i=first;i<count&&i<first+3;i++){
-            bool on=(i==nav.index);
-            int y=12+int(i-first)*11;
-            selectedBox(0,y,81,10,on);
-            fitText(3+sx,y+8,76,CLIP_NAMES[i]);
-            display.setDrawColor(1);
-        }
-        snprintf(n,sizeof(n),"%u.%us * 2x oled",ac.total/1000,(ac.total%1000)/100);
-        fitText(2,52,80,n);
-    }else if(nav.page==Page::Confirm){
-        thumbnail(Clip::Curious,now,2,11+menuAnim.hopY());
-        MenuCard c=card(nav.page,nav.index);
-        fitText(25,19,101,c.detail);
-        fitText(25,29,101,motionUiState()==MotionInputState::Ready?"tilt l/r | fwd or 2x":"tap switch | 2x ok");
-        display.drawRBox(menuAnim.x(),34,63,20,3);
-        tileCard(0,34,63,20,"no","go back",0,nav.index==0,false);
-        tileCard(65,34,63,20,"yes","confirm",2,nav.index==1,false);
-    }else{
-        // Tactile Accordion Cards (Quests, Shop, World, Craft, Settings, Bag, Network, Help)
-        if((nav.page==Page::Shop||nav.page==Page::Quests)&&count){
-            display.setDrawColor(0);display.drawBox(66,0,62,9);display.setDrawColor(1);
-            snprintf(n,sizeof(n),"%luc",(unsigned long)pet.coins);
-            rightText(126,7,n);
-        }
-        unsigned first=windowStart(nav.index,count);unsigned y=11;
-        for(unsigned i=first;i<count&&i<first+3;i++){
-            MenuCard c=card(nav.page,i);bool on=i==nav.index;unsigned height=on?21:11;
-            if(on){
-                int grow=int(uiEase(now-nav.changedAt,140,4));
-                display.drawRBox(0,y,120+grow,height,3);
-                display.setDrawColor(0);
-            }else display.setDrawColor(1);
-            smallIcon(c.icon,3+sx,y+(on?4:0));
-            fitText(17+sx,y+8,104,c.title);
-            if(on)fitText(17,y+17,104,c.detail);
-            display.setDrawColor(1);y+=height;
-        }
-        if(count>3){
-            for(int py=12;py<=52;py+=3)display.drawPixel(126,py);
-            int thumbY=11+int(38.0f*(menuAnim.slot()/float(count-1))+0.5f);
-            if(thumbY<11)thumbY=11;
-            if(thumbY>49)thumbY=49;
-            display.drawRBox(125,thumbY,3,5,1);
-        }
-        if(nav.page==Page::Bag&&count==0)display.drawStr(4,30,"no discoveries yet");
-    }
-    // Clear footer band (y=55..63) so spring-gliding cards never bleed into nav labels.
-    display.setDrawColor(0);display.drawBox(0,55,128,9);
-    display.setFont(u8g2_font_5x7_tr);display.setDrawColor(1);
-    if(toastText[0]&&now-toastAt<1800){
-        const int stripY=55+toastRisePx(uint32_t(now-toastAt));display.drawBox(0,stripY,128,9);display.setDrawColor(0);centerLine(stripY+7,toastText);display.setDrawColor(1);
-    }else if(reminderId>=0&&nav.page!=Page::Reminder&&!work.focusDeadline){
-        display.drawHLine(0,55,128);centerLine(63,"Reminder waiting");
-    }else{
-        display.drawHLine(0,55,128);
-        const MotionInputState mst=motionUiState();
-        if(!count){
-            centerLine(63,"Hold Back");
-        }else if(nav.page==Page::Focus&&!work.focusDeadline&&!work.focusPaused){
-            centerLine(63,motionDialHint(mst));
-        }else if(nav.page==Page::Stats||nav.page==Page::Aquarium){
-            centerLine(63,mst==MotionInputState::Ready?"Back: tilt / 2x":"2x or hold: back");
-        }else if(nav.page==Page::Motion){
-            centerLine(63,"Tilt test | 2x set");
-        }else if(mst==MotionInputState::Ready&&nav.page!=Page::Confirm&&nav.page!=Page::Reminder){
-            // Non-overlapping 3-zone footer: Lane [x=1..34] | "2x ok" [x=39..68] | "Hold Back" [x=73..126]
-            const MotionCore& mc=motion.state();
-            drawMotionLane(1,56,34,true,mc.rollAngle(),mc.enterThreshold(),mc.exitThreshold(),mc.navigationAxisLocked());
-            display.drawStr(39,63,"2x ok");
-            rightText(126,63,"hold back");
-        }else{
-            // Non-overlapping button/confirm footer: Left [x=1..36] | "2x ok" [x=40..69] | "Hold Back" [x=73..126]
-            display.drawStr(1,63,mst==MotionInputState::Ready?"Tilt":"1 Next");
-            display.drawStr(40,63,"2x ok");
-            rightText(126,63,"hold back");
-        }
-    }
-    if(button.pressing()){unsigned w=unsigned(button.holdElapsed(now)*128/GestureInput::HoldTime);display.drawHLine(0,54,w>128?128:w);}
-    else if(button.waiting()){display.drawBox(0,53,2,2);display.drawBox(4,53,2,2);}
-    else if(now-nav.changedAt<160){unsigned w=uiEase(now-nav.changedAt,160,32);display.drawHLine(0,10,w);}
-}
+#include "UiScreens.h"
 void persistMenu(bool ok,uint32_t before,uint32_t coins,uint32_t now){
     if(!ok){toast(!work.today(localDay())?"sync clock / web app":"not available yet",now);return;}
     if(work.revision!=before){dirty=true;bool saved=savePet("button");if(work.focusPaused)life.setFocusPaused(true,millis());else life.setFocus(work.focusDeadline!=0,millis());if(pet.coins>coins)life.greet(millis());toast(saved?"saved":"save pending",millis());}
@@ -2093,11 +928,12 @@ void setup(){
     Serial.begin(115200);delay(750);
     pinMode(POCKETPAL_BUTTON_PIN,INPUT_PULLUP);
     Serial.printf("\n[PocketPal] Boot; reset reason=%d, free heap=%lu\n",int(esp_reset_reason()),(unsigned long)ESP.getFreeHeap());
-    Serial.println("[boot] Initializing OLED");delay(250);display.setBusClock(POCKETPAL_I2C_HZ);display.begin();display.setContrast(90);
+    Serial.printf("[boot] Initializing ST7735 TFT 160x128 native 1:1 (SPI=%lu Hz)\n",(unsigned long)POCKETPAL_TFT_SPI_HZ);delay(50);display.begin();display.setContrast(90);
     // The boot log showed esp32-hal-i2c bringing the master up at 100000 Hz even
     // though U8g2 was told to use 400 kHz, so a full SH1106 frame cost ~30 ms
     // (measured avg_us=30701) and crowded the 50 Hz motion window. Re-assert the
     // documented clock on the shared bus; set POCKETPAL_I2C_SET_CLOCK=0 to A/B it.
+    Wire.begin(POCKETPAL_SDA, POCKETPAL_SCL);
     #if POCKETPAL_I2C_SET_CLOCK
     Wire.setClock(POCKETPAL_I2C_HZ);
     Serial.printf("[boot] Shared I2C master requested at %lu Hz\n",(unsigned long)POCKETPAL_I2C_HZ);
@@ -2298,7 +1134,7 @@ void loop(){
     }
     nav.tick(millis());
     life.tick(pet,millis(),nightTime());
-    if(uint32_t(now-lastDiagnostic)>=5000){lastDiagnostic=now;Serial.printf("[animation] frames=%lu transfers=%lu unchanged=%lu avg_us=%lu peak_us=%lu missed=%lu buscfg=%lu\n",(unsigned long)displayFrames,(unsigned long)displayTransfers,(unsigned long)displaySkipped,(unsigned long)(displayTransfers?displayMicros/displayTransfers:0),(unsigned long)displayPeak,(unsigned long)missedFrames,(unsigned long)POCKETPAL_I2C_HZ);missedFrames=0;displayFrames=displayTransfers=displaySkipped=displayMicros=displayPeak=0;Serial.printf("[status] uptime=%lus heap=%lu mode=%d STA=%d AP=%s clients=%u IP=%s\n",(unsigned long)(now/1000),(unsigned long)ESP.getFreeHeap(),int(WiFi.getMode()),int(WiFi.status()),apReady?"ready":"off",unsigned(WiFi.softAPgetStationNum()),(setupMode?WiFi.softAPIP():WiFi.localIP()).toString().c_str());}if(restarting&&uint32_t(now-restartAt)>1000){hapticSettings.enabled=false;soundSettings.enabled=false;hapticApply();soundApply();ESP.restart();}
+    if(uint32_t(now-lastDiagnostic)>=5000){lastDiagnostic=now;Serial.printf("[animation] frames=%lu transfers=%lu unchanged=%lu rects=%lu px=%lu avg_us=%lu peak_us=%lu missed=%lu spicfg=%lu i2ccfg=%lu\n",(unsigned long)displayFrames,(unsigned long)displayTransfers,(unsigned long)displaySkipped,(unsigned long)displayRects,(unsigned long)displayPixels,(unsigned long)(displayTransfers?displayMicros/displayTransfers:0),(unsigned long)displayPeak,(unsigned long)missedFrames,(unsigned long)POCKETPAL_TFT_SPI_HZ,(unsigned long)POCKETPAL_I2C_HZ);missedFrames=0;displayFrames=displayTransfers=displaySkipped=displayMicros=displayPeak=displayRects=displayPixels=0;Serial.printf("[status] uptime=%lus heap=%lu mode=%d STA=%d AP=%s clients=%u IP=%s\n",(unsigned long)(now/1000),(unsigned long)ESP.getFreeHeap(),int(WiFi.getMode()),int(WiFi.status()),apReady?"ready":"off",unsigned(WiFi.softAPgetStationNum()),(setupMode?WiFi.softAPIP():WiFi.localIP()).toString().c_str());}if(restarting&&uint32_t(now-restartAt)>1000){hapticSettings.enabled=false;soundSettings.enabled=false;hapticApply();soundApply();ESP.restart();}
     if(uint32_t(now-lastMinute)>=60000){lastMinute+=60000;pet.minute();dirty=true;}
     if(dirty&&uint32_t(millis()-lastSave)>=(saveFault?5000u:60000u))savePet(saveFault?"retry":"periodic");
     if(setupMode){
