@@ -16,9 +16,8 @@ static const uint32_t DT=MotionCore::SampleIntervalMs;
 // A real lift also produces gyro spikes; the transient is modelled with `mag`
 // because that is what the classifier's movement test reacts to here.
 //
-// PocketPal axes: X runs vertically toward the OLED / bottom edge; Y runs
-// horizontally left/right across the device; Z points toward the user.
-// Screen flat and upright, gravity reads (0,0,+1).
+// Device-frame axes: x right, y up the screen face (toward the top edge), z out
+// of the screen. Screen flat and upright, gravity reads (0,0,+1).
 // The pitch argument follows the classifier's sign convention: POSITIVE means
 // the top edge tilts AWAY from the user (leaning back), NEGATIVE tips it TOWARD
 // the user (forward, like nodding yes). In that gesture the gravity vector falls
@@ -65,18 +64,13 @@ static bool isNavigationOrPreview(MotionEvent e){
 }
 
 int main(){
-    // 0. prototype GY-521 transform: both vectors map identically into the
-    //    enclosure frame (pins toward OLED, package away from user).
-    { const MotionVector3 x=mpu6050ToPocketPal({1,0,0});
-      const MotionVector3 y=mpu6050ToPocketPal({0,1,0});
-      const MotionVector3 z=mpu6050ToPocketPal({0,0,1});
-      assert(x.x==1&&x.y==0&&x.z==0);
-      assert(y.x==0&&y.y==1&&y.z==0);
-      assert(z.x==0&&z.y==0&&z.z==-1);
-      const MotionVector3 v=mpu6050ToPocketPal({12,-4,2});
-      assert(v.x==12&&v.y==-4&&v.z==-2);
+    // A horizontally flipped MPU-6050 reverses the left/right logical axis.
+    {
+        const MotionVector3 mapped=mpu6050ToPocketPal({1.0f,2.0f,3.0f});
+        assert(mapped.x==-2.0f);
+        assert(mapped.y==-1.0f);
+        assert(mapped.z==-3.0f);
     }
-
 
     // 1. a flat, still boot arms the neutral pose in the intended window and
     //    produces no events during acquisition.
@@ -249,4 +243,59 @@ int main(){
       fwd=back=false;
       while((e=c.takeEvent())!=MotionEvent::None){ if(e==MotionEvent::TiltForward)fwd=true; if(e==MotionEvent::TiltBack)back=true; }
       assert(back&&!fwd); }
+
+    // 16a. Placement snap on PutDown: picking up and placing back on a slightly
+    //      different desk slope (e.g. 11 deg) zeroes roll/pitch immediately on PutDown.
+    { Sim s; s.hold(0,0,40);
+      s.hold(0,0,3,0.0f,1.4f);
+      assert(s.count(35,0,80,MotionEvent::Pickup)==1&&s.c.isLifted());
+      s.hold(11,0,3,0.0f,1.3f);
+      assert(s.count(11,0,80,MotionEvent::PutDown)==1&&!s.c.isLifted());
+      assert(s.c.autoRecenterCount()>=1);
+      assert(std::fabs(s.c.rollAngle())<1.0f&&std::fabs(s.c.pitchAngle())<1.0f); }
+
+    // 16b. Angled stand / plush prop placement (> HeldDeg): setting the device onto
+    //      a 32 deg stand initially looks like HeldDeg, so `lifted` latches; after
+    //      3 s of desk-grade stillness (0 gyro tremor), it recognises placement,
+    //      emits PutDown, clears `lifted`, and zeroes the neutral frame!
+    { Sim s; s.hold(0,0,40);
+      s.hold(0,0,3,0.0f,1.4f);
+      assert(s.count(32,0,30,MotionEvent::Pickup)==1&&s.c.isLifted());
+      // 170 samples = 3.4 s of rock-solid desk stillness at 32 deg:
+      assert(s.count(32,0,170,MotionEvent::PutDown)==1);
+      assert(!s.c.isLifted()&&s.c.autoRecenterCount()>=1);
+      assert(std::fabs(s.c.rollAngle())<1.0f);
+      // Relative gestures from the 32 deg stand now work symmetrically!
+      assert(s.count(52,0,30,MotionEvent::TiltRight)==1); }
+
+    // 16c. Hand-tremor rejection: holding the device in hand at 32 deg with natural
+    //      micro-tremor (6 deg/s gyro) must NOT auto-recenter or emit PutDown!
+    { Sim s; s.hold(0,0,40);
+      s.hold(0,0,3,0.0f,1.4f);
+      assert(s.count(32,0,30,MotionEvent::Pickup)==1&&s.c.isLifted());
+      assert(s.count(32,0,220,MotionEvent::PutDown,6.0f)==0);
+      assert(s.c.isLifted()&&s.c.autoRecenterCount()==0); }
+
+    // 16d. A held tilt on a desk is not a placement. Tilting the enclosure to 18
+    //      deg and holding it there (desk-grade stillness, no tremor) used to be
+    //      adopted as the new neutral after 3 s, which silently killed the axis
+    //      the user was steering. The baseline must stay put inside the quiet
+    //      window that follows a navigation event.
+    { Sim s; s.hold(0,0,40);
+      // Desk calibration: the step arrives early in the ramp (threshold 9 deg), so
+      // the whole ramp counts as one gesture.
+      assert(s.count(18,0,34,MotionEvent::TiltRight)==1);
+      s.count(18,0,200,MotionEvent::TiltRight);      // 4 s of steady hold, no repeats
+      assert(std::fabs(s.c.rollAngle())>10.0f);      // axis still points where it did
+      assert(s.c.autoRecenterCount()==0); }
+
+    // 16e. Idle micro-drift trim (8 s): a subtle 4 deg plush/thermal drift inside
+    //      exitDeg silently trims back to 0.0 deg after 8 s of desk stillness
+    //      without emitting any phantom navigation or companion event.
+    { Sim s; s.hold(0,0,40);
+      const uint32_t beforeEv=s.c.eventCount();
+      s.hold(4.0f,-2.5f,430); // 8.6 s of quiet rest inside exitDeg
+      assert(s.c.eventCount()==beforeEv);
+      assert(s.c.autoRecenterCount()>=1);
+      assert(std::fabs(s.c.rollAngle())<0.5f&&std::fabs(s.c.pitchAngle())<0.5f); }
 }

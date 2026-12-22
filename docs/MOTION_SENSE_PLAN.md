@@ -156,7 +156,7 @@ Run this checklist on the assembled enclosure before enabling more aggressive ge
 | Sensor absent | Cold boot with GY-521 disconnected | Normal OLED, button, FSR, Wi-Fi and productivity operation; no boot loop |
 | Shared I2C | Cold boot with OLED and GY-521 on GPIO8/9 | Both devices initialize; display remains stable |
 | Neutral acquisition | Power on while the enclosure is stationary and flat | No navigation event during the initial neutral acquisition window |
-| Pickup / put-down | Lift the enclosure, hold it, then set it down | One pickup reaction and one settle reaction; no repeated event storm |
+| Pickup / put-down | Lift the enclosure, hold it, then set it down, including at a changed resting angle | One pickup and settle reaction; neutral frame re-acquired after placement; no repeated event storm |
 | Tilt browse | Hold a deliberate left/right tilt, then return to neutral | One menu step per deliberate tilt; no drift or repeated stepping while held |
 | Forward / back | Tilt forward and backward from a menu | Opens or previews only; back returns; no work action is committed |
 | Focus protection | Move the enclosure during active and paused focus | No motion-driven navigation or accidental focus mutation |

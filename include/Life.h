@@ -1,4 +1,5 @@
 #pragma once
+#include <math.h>
 #include "Pet.h"
 #include "SpriteArt.h"
 namespace pocketpal {
@@ -6,6 +7,15 @@ enum class Activity:uint8_t { Idle, Explore, Groom, Read, Garden, Eat, Sleep, Cu
 inline const char* activityName(Activity a){
     switch(a){case Activity::Explore:return "Exploring";case Activity::Groom:return "Grooming";case Activity::Read:return "Reading";case Activity::Garden:return "Gardening";case Activity::Eat:return "Eating";case Activity::Sleep:return "Sleeping";case Activity::Curious:return "Looking around";case Activity::Cuddle:return "Feeling loved";case Activity::Play:return "Playing";case Activity::Stretch:return "Stretching";case Activity::Yawn:return "Yawning";case Activity::Loaf:return "Loafing";case Activity::Preview:return "Preview";default:return "Relaxing";}
 }
+// Continuous 0..2 px breath. The approved clips change pose roughly once a
+// second, which reads as a frozen sprite; this keeps the silhouette moving
+// between keys without new art and without touching any clip timing.
+inline int breathOffset(uint32_t ms){
+    const float phase=float(ms%4200u)/4200.0f;
+    const float s=sinf(phase*6.2831853f);
+    return s>0.55f?2:(s>-0.20f?1:0);
+}
+
 struct MotionSample {uint8_t frame;int8_t lift;uint8_t travel;uint8_t step;};
 inline MotionSample sampleClip(Clip clip,uint32_t ms){
     const AnimClip& c=clipData(clip);
@@ -108,6 +118,9 @@ public:
         // Direct touch must be acknowledged immediately, even if the rabbit was asleep.
         if(a!=Action::Rest&&(clip==Clip::Wake||clip==Clip::SlowRise)){setClip(primary(current),now);}
     }
+    // 0 while a preview is running, 0xFFFFFFFF when nothing is previewing. The
+    // renderer uses this for the anticipation crouch before a care reaction.
+    uint32_t previewAge(uint32_t now)const{return previewing?uint32_t(now-started):0xFFFFFFFFu;}
     void preview(Clip c,uint32_t now){
         if(focusWanted)return;
         pendingCare=false;anchor=position(now);from=to=destination=anchor;moving=false;previewing=true;current=Activity::Preview;started=now;span=6000;previewClip=c;if(c==Clip::Hop){destination=anchor>=48?anchor-16:anchor+16;hopToward(now);}else setClip(c,now);

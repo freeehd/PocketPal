@@ -1,14 +1,11 @@
 #pragma once
 
-// PocketPal's fixed GY-521 mounting profile.
-// Prototype reference: vertical board, pin header toward OLED, MPU-6050
-// package side facing away from the user (GY-521 lettering side faces user).
-// PocketPal axis convention from the prototype owner:
-//   X = vertical axis (toward OLED / toward bottom)
-//   Y = horizontal axis (left / right across the device)
-//   Z = depth axis (toward user / away from user)
-// The board is not quarter-turned in its plane: preserve sensor X and Y,
-// and reverse Z because the package face points away from the user.
+// PocketPal's fixed GY-521 mounting profile. With the pins opposite the OLED,
+// sensor +X points toward the bottom edge and +Y points left. MotionCore
+// expects X to be the left/right tilt axis and Y to be the forward/back tilt
+// axis. The forward/back polarity is inverted so tilt toward the bottom edge
+// reads down. Reverse the left/right axis for the horizontal mounting flip,
+// then reverse Z for the package orientation.
 // Apply identically to accelerometer and gyroscope before calibration.
 namespace pocketpal {
 struct MotionVector3 {
@@ -17,6 +14,6 @@ struct MotionVector3 {
     MotionVector3(float px, float py, float pz) : x(px), y(py), z(pz) {}
 };
 inline MotionVector3 mpu6050ToPocketPal(MotionVector3 sensor) {
-    return MotionVector3{sensor.x, sensor.y, -sensor.z};
+    return MotionVector3{-sensor.y, -sensor.x, -sensor.z};
 }
 } // namespace pocketpal

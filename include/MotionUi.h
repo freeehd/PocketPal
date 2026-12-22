@@ -1,12 +1,11 @@
 #pragma once
 
-// Motion preferences, pure UI wording helpers, and the 60 Hz kinetic UI rig.
+// Motion preferences, pure UI wording helpers, and 60 Hz cozy-tactile UI rigs.
 //
 // Kept free of Arduino and U8g2 so the settings codec, sensitivity mapping,
-// input-hint rules, 2D gimbal geometry, and spring-damper settle guarantees are
-// covered by tests/motion_ui_test.cpp on the host. Preferences live in their own
-// versioned `motion-v1` record: the V8 gameplay save is never touched.
-// MotionRig consumes only MotionCore's bounded pose and semantic event state.
+// input-hint rules, 2D gimbal geometry, focus presets, and spring-damper settle
+// guarantees remain covered by tests/motion_ui_test.cpp on the host.
+// MotionCore remains the single source of truth for gesture classification.
 
 #include <math.h>
 #include <stdint.h>
@@ -33,6 +32,8 @@ inline void encodeMotion(const MotionSettings& s,uint8_t* b){
 inline bool decodeMotion(const uint8_t* b,size_t n,MotionSettings& out){
     if(n!=MOTION_PREFS_SIZE||(b[2]!=1&&b[2]!=2)||read32(b+4)!=saveCRC(b,4)) return false;
     MotionSettings s; s.enabled=(b[0]&1)!=0; s.sensitivity=b[1];
+    // Version 1's Bold tier was overly sensitive for casual browsing. Preserve
+    // the user's enabled state but migrate that legacy value to Balanced.
     if(b[2]==1&&s.sensitivity==2) s.sensitivity=1;
     if(!s.valid()) return false;
     out=s; return true;
@@ -41,13 +42,15 @@ inline bool decodeMotion(const uint8_t* b,size_t n,MotionSettings& out){
 struct MotionTuning { float enterDeg; float exitDeg; uint32_t settleMs; };
 inline MotionTuning motionTuning(uint8_t level){
     switch(level){
-        case 0:  return MotionTuning{16.0f, 7.0f, 180};
-        case 2:  return MotionTuning{9.0f, 4.0f, 100};
-        default: return MotionTuning{12.0f, 5.0f, 120};
+        // Desk-sized travel. Gentle still has to be reachable by pressing an edge;
+        // Quick is for a light nudge, not for a flick.
+        case 0:  return MotionTuning{12.0f, 6.0f, 160};
+        case 2:  return MotionTuning{7.0f, 4.0f, 90};
+        default: return MotionTuning{9.0f, 5.0f, 120};
     }
 }
 inline const char* motionSensitivityName(uint8_t level){
-    return level==0?"Gentle":level==2?"Quick":"Balanced";
+    return level==0?"Gentle":level==2?"Bold":"Normal";
 }
 
 enum class MotionInputState : uint8_t { Absent, Off, Arming, Ready, Gated };
@@ -65,17 +68,18 @@ inline const char* motionStateLabel(MotionInputState s){
         case MotionInputState::Absent: return "No sensor";
         case MotionInputState::Off:    return "Motion off";
         case MotionInputState::Arming: return "Centring";
-        case MotionInputState::Gated:  return "Focus paused";
-        default:                       return "Ready";
+        case MotionInputState::Gated:  return "Focus hold";
+        default:                       return "Tilt ready";
     }
 }
 
 inline const char* motionBrowseHint(MotionInputState s){
-    return s==MotionInputState::Ready?"Tilt L/R":"1 Next";
+    return s==MotionInputState::Ready?"Tilt >":"1 Next";
 }
 
+// Cozy Focus dial footer hint in standard 5x7 text (<= 21 chars).
 inline const char* motionDialHint(MotionInputState s){
-    return s==MotionInputState::Ready?"Tilt +/-5m / 2x start":"1 dial / 2x start";
+    return s==MotionInputState::Ready?"Tilt +/-  Fwd: start":"1x next  2x start";
 }
 
 inline void motionProgressLabel(MotionInputState s,unsigned done,unsigned need,char* out,size_t n){
@@ -96,6 +100,28 @@ inline unsigned motionHoldPercent(uint32_t elapsed,uint32_t required){
     return unsigned((uint64_t(elapsed)*100u)/required);
 }
 
+// Curated 10-stop cozy focus presets (5..120 min). Index 4 = 25 min default.
+enum : unsigned { FOCUS_PRESET_COUNT=10, FOCUS_DEFAULT_INDEX=4 };
+
+inline unsigned focusPresetMinutes(unsigned index){
+    static const uint8_t kPresets[FOCUS_PRESET_COUNT]={5,10,15,20,25,30,45,60,90,120};
+    return kPresets[index<FOCUS_PRESET_COUNT?index:FOCUS_DEFAULT_INDEX];
+}
+
+inline const char* focusCozyLabel(unsigned index){
+    const unsigned m=focusPresetMinutes(index);
+    if(m<=5)  return "Tiny hop";
+    if(m<=10) return "Quick sip";
+    if(m<=15) return "Short read";
+    if(m<=20) return "Cozy nook";
+    if(m<=25) return "Sweet spot";
+    if(m<=30) return "Warm tea";
+    if(m<=45) return "Deep read";
+    if(m<=60) return "Quiet hour";
+    if(m<=90) return "Long story";
+    return "Big burrow";
+}
+
 // Single-intent dominant direction matching MotionCore's axis priority:
 // roll > 0 => Right, roll < 0 => Left, pitch > 0 => Back (north), pitch < 0 => Forward (south).
 enum class MotionDominantDir : uint8_t { None, Left, Right, Forward, Back };
@@ -110,18 +136,16 @@ inline MotionDominantDir motionDominantDir(float rollDeg,float pitchDeg,float de
     return pitchDeg>=0.0f?MotionDominantDir::Back:MotionDominantDir::Forward;
 }
 
-// Analog pull tension (0..100%) from quiet neutral (1.5 deg) up to enterDeg.
 inline unsigned motionTensionPercent(float rollDeg,float pitchDeg,float enterDeg){
     if(!(enterDeg>1.5f)||rollDeg!=rollDeg||pitchDeg!=pitchDeg) return 0;
     const float ar=rollDeg<0.0f?-rollDeg:rollDeg;
     const float ap=pitchDeg<0.0f?-pitchDeg:pitchDeg;
     const float peak=ar>=ap?ar:ap;
     if(peak<=1.5f) return 0;
-    if(peak>=enterDeg) return 100;
+    if(peak>=enterDeg) return 100u;
     return unsigned(((peak-1.5f)*100.0f)/(enterDeg-1.5f)+0.5f);
 }
 
-// Circularly clamped 2D gimbal projection: roll -> +X, pitch > 0 (back) -> -Y, pitch < 0 (forward) -> +Y.
 inline void motionOrbXY(float rollDeg,float pitchDeg,int cx,int cy,int maxRadius,float fullScaleDeg,int& outX,int& outY){
     outX=cx; outY=cy;
     if(maxRadius<=0||!(fullScaleDeg>0.0f)||rollDeg!=rollDeg||pitchDeg!=pitchDeg) return;
@@ -151,13 +175,13 @@ inline const char* motionEventBanner(MotionEvent e){
         case MotionEvent::TiltRight:   return "RIGHT >>";
         case MotionEvent::TiltForward: return "v OPEN";
         case MotionEvent::TiltBack:    return "^ BACK";
-        case MotionEvent::Pickup:      return "* IN HAND";
+        case MotionEvent::Pickup:      return "* HELLO!";
         case MotionEvent::PutDown:     return "~ SETTLED";
-        case MotionEvent::FlipOver:    return "zZ FLIPPED";
+        case MotionEvent::FlipOver:    return "zZ SLEEPY";
         case MotionEvent::Unflip:      return "* AWAKE";
-        case MotionEvent::Tap:         return "! TAP";
-        case MotionEvent::DoubleTap:   return "!! 2x TAP";
-        case MotionEvent::Shake:       return "~~ SHAKE";
+        case MotionEvent::Tap:         return "! PAT";
+        case MotionEvent::DoubleTap:   return "!! 2x PAT";
+        case MotionEvent::Shake:       return "~~ WIGGLE";
         default:                       return "";
     }
 }
@@ -190,6 +214,154 @@ struct MotionSpring {
     }
 };
 
+// Purely visual spring animator for the Cozy Focus Dial (left unchanged).
+class FocusDialAnim {
+    MotionSpring pillSlot, digitBounce, bunnyHop;
+    uint32_t lastAt;
+    uint8_t lastIndex;
+    bool initialized;
+
+    static int roundi_(float v){ return int(v+(v>=0.0f?0.5f:-0.5f)); }
+
+public:
+    FocusDialAnim(){ reset(); }
+
+    void reset(){
+        pillSlot.reset(float(FOCUS_DEFAULT_INDEX));
+        digitBounce.reset(0.0f);
+        bunnyHop.reset(0.0f);
+        lastAt=0; lastIndex=FOCUS_DEFAULT_INDEX; initialized=false;
+    }
+
+    void tick(unsigned index,uint32_t now){
+        if(!initialized){
+            initialized=true; lastAt=now; lastIndex=uint8_t(index);
+            pillSlot.reset(float(index));
+            digitBounce.reset(0.0f);
+            bunnyHop.reset(0.0f);
+        }
+        uint32_t dtMs=uint32_t(now-lastAt);
+        lastAt=now;
+        if(dtMs==0u) dtMs=16u;
+        if(dtMs>80u) dtMs=80u;
+        const float dt=float(dtMs)*0.001f;
+
+        if(uint8_t(index)!=lastIndex){
+            const int diff=int(index)-int(lastIndex);
+            digitBounce.pos=diff>0?3.0f:-3.0f;
+            digitBounce.kick(diff>0?-16.0f:16.0f);
+            bunnyHop.pos=-2.0f;
+            bunnyHop.kick(-14.0f);
+            lastIndex=uint8_t(index);
+        }
+
+        pillSlot.step(float(index),dt,24.0f,0.76f);
+        digitBounce.step(0.0f,dt,26.0f,0.72f);
+        bunnyHop.step(0.0f,dt,22.0f,0.68f);
+    }
+
+    float slotPos()const{ return pillSlot.pos; }
+    int digitShiftX()const{
+        int px=roundi_(digitBounce.pos);
+        return px<-4?-4:(px>4?4:px);
+    }
+    int bunnyLiftPx()const{
+        int py=roundi_(bunnyHop.pos);
+        return py<-3?-3:(py>1?1:py);
+    }
+};
+
+// Teenage Engineering x Cozy PocketPal 60 Hz menu spring choreographer.
+// Drives 2D selector boxes on 2x2 grids, expanding accordion docks on Today,
+// sliding highlight pills on checklists/submenus, page-entry curtain slides,
+// and lively rabbit thumbnail hops on every selection change.
+class MenuSpringRig {
+    MotionSpring slotSpring, boxX, boxY, enterSlide, bunnyPop;
+    uint32_t lastAt;
+    uint8_t lastPageId, lastIdx;
+    bool initialized;
+
+    static int clampi_(int v,int lo,int hi){ return v<lo?lo:(v>hi?hi:v); }
+    static int roundi_(float v){ return int(v+(v>=0.0f?0.5f:-0.5f)); }
+
+public:
+    MenuSpringRig(){ reset(); }
+
+    void reset(){
+        slotSpring.reset(0.0f);
+        boxX.reset(0.0f); boxY.reset(11.0f);
+        enterSlide.reset(0.0f);
+        bunnyPop.reset(0.0f);
+        lastAt=0; lastPageId=255; lastIdx=0; initialized=false;
+    }
+
+    void tick(uint8_t pageId,unsigned index,int targetX,int targetY,uint32_t now){
+        if(!initialized||pageId!=lastPageId){
+            const bool fromOther=initialized&&pageId!=lastPageId;
+            initialized=true;
+            lastAt=now;
+            const int dir=(pageId>lastPageId)?1:-1;
+            lastPageId=pageId;
+            lastIdx=uint8_t(index);
+            slotSpring.reset(float(index));
+            boxX.reset(float(targetX));
+            boxY.reset(float(targetY));
+            enterSlide.reset(fromOther?float(dir*7):0.0f);
+            bunnyPop.reset(fromOther?-2.5f:0.0f);
+            if(fromOther) bunnyPop.kick(-12.0f);
+            return;
+        }
+        uint32_t dtMs=uint32_t(now-lastAt);
+        lastAt=now;
+        if(dtMs==0u) dtMs=16u;
+        if(dtMs>80u) dtMs=80u;
+        const float dt=float(dtMs)*0.001f;
+
+        if(uint8_t(index)!=lastIdx){
+            bunnyPop.pos=-2.0f;
+            bunnyPop.kick(-14.0f);
+            lastIdx=uint8_t(index);
+        }
+
+        slotSpring.step(float(index),dt,25.0f,0.74f);
+        boxX.step(float(targetX),dt,26.0f,0.75f);
+        boxY.step(float(targetY),dt,26.0f,0.75f);
+        enterSlide.step(0.0f,dt,24.0f,0.80f);
+        bunnyPop.step(0.0f,dt,22.0f,0.68f);
+    }
+
+    float slot()const{ return slotSpring.pos; }
+    int x()const{ return roundi_(boxX.pos); }
+    int y()const{ return roundi_(boxY.pos); }
+    int slideX()const{ return clampi_(roundi_(enterSlide.pos),-8,8); }
+    int hopY()const{ return clampi_(roundi_(bunnyPop.pos),-3,1); }
+};
+
+// Compute exact 128px-spanning widths for a 4-tab expanding Teenage Engineering
+// accordion dock (3 inactive tabs = 20px, 1 active tab = 62px, 3*2px gaps = 128px).
+inline void teAccordionDock4(float slotPos,int outX[4],int outW[4]){
+    float p=slotPos<0.0f?0.0f:(slotPos>3.0f?3.0f:slotPos);
+    float w[4]; float sum=0.0f;
+    for(int i=0;i<4;++i){
+        float d=p-float(i); if(d<0.0f) d=-d;
+        w[i]=d<1.0f?(1.0f-d):0.0f;
+        sum+=w[i];
+    }
+    if(!(sum>0.001f)){ w[0]=1.0f; sum=1.0f; }
+    int totalW=0, best=0;
+    for(int i=0;i<4;++i){
+        outW[i]=20+int((42.0f*w[i])/sum+0.5f);
+        totalW+=outW[i];
+        if(w[i]>w[best]) best=i;
+    }
+    outW[best]+=(122-totalW); // 122 + 3*2px gaps == 128px exact
+    int curX=0;
+    for(int i=0;i<4;++i){
+        outX[i]=curX;
+        curX+=outW[i]+2;
+    }
+}
+
 class MotionRig {
 public:
     enum : uint8_t { TrailLen=4 };
@@ -201,7 +373,7 @@ private:
     MotionSpring enterSpring, exitSpring;
     float trailR[TrailLen], trailP[TrailLen];
     float prevRoll;
-    uint32_t lastAt, lastTrailAt, pulseAt, seenEvents;
+    uint32_t lastAt, lastTrailAt, pulseAt, recenterAt, seenEvents, seenRecenters;
     MotionEvent pulseEvent;
     bool initialized;
 
@@ -218,7 +390,7 @@ public:
         enterSpring.reset(MotionCore::TiltEnterDeg);
         exitSpring.reset(MotionCore::TiltExitDeg);
         for(uint8_t i=0;i<TrailLen;i++){ trailR[i]=0.0f; trailP[i]=0.0f; }
-        prevRoll=0.0f; lastAt=0; lastTrailAt=0; pulseAt=0; seenEvents=0;
+        prevRoll=0.0f; lastAt=0; lastTrailAt=0; pulseAt=0; recenterAt=0; seenEvents=0; seenRecenters=0;
         pulseEvent=MotionEvent::None; initialized=false;
     }
 
@@ -229,6 +401,7 @@ public:
             initialized=true;
             lastAt=lastTrailAt=now;
             seenEvents=mc.eventCount();
+            seenRecenters=mc.autoRecenterCount();
             enterSpring.reset(mc.enterThreshold());
             exitSpring.reset(mc.exitThreshold());
         }
@@ -245,6 +418,10 @@ public:
         const float rawR=live?mc.rollAngle():0.0f;
         const float rawP=live?mc.pitchAngle():0.0f;
 
+        if(mc.autoRecenterCount()!=seenRecenters){
+            seenRecenters=mc.autoRecenterCount();
+            recenterAt=now?now:1u;
+        }
         if(mc.eventCount()!=seenEvents){
             seenEvents=mc.eventCount();
             const MotionEvent ev=mc.lastEvent();
@@ -265,7 +442,6 @@ public:
         orbRoll.step(rawR,dt,22.0f,0.72f);
         orbPitch.step(rawP,dt,22.0f,0.72f);
 
-        // 1.6 deg quiet-desk deadband ensures Burrow offsets snap to 0 at rest.
         const float quietR=(rawR<1.6f&&rawR>-1.6f)?0.0f:rawR;
         const float quietP=(rawP<1.6f&&rawP>-1.6f)?0.0f:rawP;
         sceneRoll.step(quietR,dt,14.0f,0.84f);
@@ -296,7 +472,7 @@ public:
     float trailPitch(unsigned idx)const{ return idx<TrailLen?trailP[idx]:orbPitch.pos; }
 
     int skyDx()const{ return clampInt(roundInt(-sceneRoll.pos*0.12f),-2,2); }
-    int skyDy()const{ return clampInt(roundInt(scenePitch.pos*0.08f),-1,1); }
+    int skyDy()const{ return clampInt(roundInt(-scenePitch.pos*0.08f),-1,1); }
     int roomDx()const{ return clampInt(roundInt(sceneRoll.pos*0.06f),-1,1); }
     int swayPx()const{ return clampInt(roundInt(pendulum.pos),-3,3); }
 
@@ -316,8 +492,14 @@ public:
         const int eased=int((uint64_t(maxR-2)*(span-uint64_t(left)*left))/span);
         return 2+clampInt(eased,0,maxR-2);
     }
+    bool autoLevelBannerActive(uint32_t now,uint32_t windowMs=750u)const{
+        return recenterAt!=0u&&uint32_t(now-recenterAt)<windowMs;
+    }
+    uint32_t autoLevelElapsed(uint32_t now)const{
+        return recenterAt?uint32_t(now-recenterAt):0xFFFFFFFFu;
+    }
     bool atRest(uint32_t now)const{
-        return sceneRoll.settled(0.0f)&&scenePitch.settled(0.0f)&&pendulum.settled(0.0f)&&!rippleActive(now);
+        return sceneRoll.settled(0.0f)&&scenePitch.settled(0.0f)&&pendulum.settled(0.0f)&&!rippleActive(now)&&!autoLevelBannerActive(now);
     }
 };
 

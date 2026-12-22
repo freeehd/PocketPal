@@ -161,7 +161,11 @@ public:
             return;
         }
         if(uint32_t(now-lastSample)<SampleIntervalMs) return;
-        lastSample=now;
+        // Keep a fixed 20 ms grid instead of re-basing on arrival time: the loop
+        // stalls for HTTP/Wi-Fi work, so lastSample=now silently dropped the rate to
+        // whatever the loop achieved and stretched the filter with it.
+        lastSample+=SampleIntervalMs;
+        if(uint32_t(now-lastSample)>=SampleIntervalMs) lastSample=now; // resync after a stall
         MotionReading s;
         if(!readRaw(s)){
             core.noteBusFault();
