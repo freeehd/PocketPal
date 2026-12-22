@@ -26,4 +26,20 @@ int main(){
     l.preview(Clip::Hop,2000000);assert(l.moveFrom()!=l.moveTo());l.react(Action::Feed,2000400);assert(l.activity()==Activity::Preview);l.tick(p,2000700,false);assert(l.activity()==Activity::Eat);
     p.ageMinutes=3*1440;p.xp=30;assert(!std::strcmp(growthStage(p),"Young"));
     l.begin(UINT32_MAX-1000,9);l.react(Action::Rest,UINT32_MAX-500);l.tick(p,1000,false);assert(l.activity()==Activity::Sleep);
+
+    // Breath: bounded, continuous, and periodic so the idle sprite never sits still.
+    {
+        int prev = breathOffset(0);
+        bool bounded = true, smooth = true, varies = false;
+        for (uint32_t t = 0; t < 8400; t += 20) {
+            const int v = breathOffset(t);
+            if (v < 0 || v > 2) bounded = false;
+            const int d = v - prev;
+            if (d > 1 || d < -1) smooth = false;
+            if (v != breathOffset(0)) varies = true;
+            prev = v;
+        }
+        assert(bounded && smooth && varies);
+        for (uint32_t t = 0; t < 4200; t += 137) assert(breathOffset(t) == breathOffset(t + 4200));
+    }
 }

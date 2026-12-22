@@ -1,7 +1,7 @@
 #pragma once
 #include <stdint.h>
 namespace pocketpal {
-enum class Effect:uint8_t {Silent,Tick,Click,Knock,Error,Heartbeat,Celebrate,Soft,Munch,Depart,Water,Craft,Bite,FocusDone,Reminder,Count};
+enum class Effect:uint8_t {Silent,Tick,Click,Knock,Error,Heartbeat,Celebrate,Soft,Munch,Depart,Water,Craft,Bite,FocusDone,Reminder,TiltArm,TiltStep,TiltBlocked,Nav,Count};
 enum class FeedbackSource:uint8_t {Button,Web,Ambient,Preview};
 struct HapticSettings {
     bool enabled=true,web=true,ambient=true,quiet=true,instant=false;
@@ -9,7 +9,7 @@ struct HapticSettings {
     uint16_t center=1500,amplitude=350;
     bool valid()const{return intensity>=10&&intensity<=100&&profile<=2&&(kick==20||kick==40||kick==60)&&center>=1400&&center<=1600&&amplitude>=50&&amplitude<=400;}
 };
-inline const char* effectName(Effect e){static const char* n[]={"Off","Tick","Click","Knock","Error","Heartbeat","Celebrate","Soft landing","Munch","Departure","Water","Craft","Fish bite","Focus complete","Reminder"};return unsigned(e)<unsigned(Effect::Count)?n[unsigned(e)]:"Unknown";}
+inline const char* effectName(Effect e){static const char* n[]={"Off","Tick","Click","Knock","Error","Heartbeat","Celebrate","Soft landing","Munch","Departure","Water","Craft","Fish bite","Focus complete","Reminder","Tilt ready","Tilt step","Tilt blocked","Section"};return unsigned(e)<unsigned(Effect::Count)?n[unsigned(e)]:"Unknown";}
 struct Pulse {int8_t scale;uint16_t ms;};
 struct Pattern {Pulse steps[6];uint8_t count,priority;};
 inline Pattern pattern(Effect e){
